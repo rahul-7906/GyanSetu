@@ -689,10 +689,9 @@
   async function loadPeers() {
     let supabaseProfiles = [];
 
-    if (window.supabase && window.SUPABASE_URL && window.SUPABASE_ANON && !window.SUPABASE_ANON.includes('*')) {
-      try {
-        const client = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON);
-        // Query all registered users across the platform
+    if (window.sbClient) {
+  try {
+    const client = window.sbClient; // Query all registered users across the platform
         const { data, error } = await client.from('profiles').select('*');
         if (!error && Array.isArray(data) && data.length > 0) {
           supabaseProfiles = data;

@@ -445,115 +445,75 @@
     async function loadProfileAndLeaderboard() {
       try {
         let userObj = null;
-        let prof = null;
 
-        // 1. Resolve active user from GyanSetuAuth
-        if (window.GyanSetuAuth) {
-          const authData = await window.GyanSetuAuth.getCurrentUser();
-          if (authData?.user) {
-            userObj = authData.user;
-            prof = authData.profile;
+
+                  // Require a valid Supabase session and database profile.
+          const { data: { session }, error: sessionError } =
+            await window.sbClient.auth.getSession();
+
+          if (sessionError || !session?.user) {
+            window.location.href = 'login.html';
+            return;
           }
-        }
 
-        // 2. Fallback to localStorage active profile
-        if (!prof) {
-          try {
-            const raw = localStorage.getItem('gyansetu_active_profile');
-            if (raw) prof = JSON.parse(raw);
-          } catch (e) {}
-        }
+          userObj = session.user;
 
-        // 3. Fallback to Supabase auth session
-        if (!prof && window.sb) {
-          try {
-            const { data: { session } } = await sb.auth.getSession();
-            if (session?.user) {
-              userObj = session.user;
-              const { data: p } = await sb.from('profiles').select('*').eq('id', userObj.id).maybeSingle();
-              prof = p;
-            }
-          } catch (e) {}
-        }
+          const { data: prof, error: profileError } = await window.sbClient
+            .from('profiles')
+            .select('*')
+            .eq('id', userObj.id)
+            .maybeSingle();
 
-        if (prof) {
+          if (profileError || !prof) {
+            console.error('[GyanSetu] Ranking profile unavailable:', profileError);
+            await window.sbClient.auth.signOut();
+            window.location.href = 'login.html';
+            return;
+          }
+
           currentProfile = {
             id: prof.id,
-            full_name: prof.full_name || (prof.email || userObj?.email || 'Campus Student').split('@')[0],
-            email: prof.email || userObj?.email || '',
+            full_name: prof.full_name || userObj.email?.split('@')[0] || 'Student',
+            email: prof.email || userObj.email || '',
             department: prof.department || 'Computer Science',
-            rr: (typeof localStorage !== 'undefined' && localStorage.getItem('gyansetu_user_rr_' + prof.id) != null)
-              ? Number(localStorage.getItem('gyansetu_user_rr_' + prof.id))
-              : (prof.rr != null && Number.isFinite(Number(prof.rr)) ? Number(prof.rr) : 1000),
-            xp: Number(prof.xp) || 50,
-            credits: Number(prof.credits) || 100,
-            streak: Number(prof.streak) || 1,
-            college: prof.college || prof.department || 'Graphic Era Hill University',
-            city: prof.city || 'Haldwani',
-            state: prof.state || 'Uttarakhand',
-            country: prof.country || 'India',
-            challenge_wins: Number(prof.challenge_wins) || 0,
-            activity_count: Number(prof.activity_count) || 0
+            rr: Number(prof.rr ?? 1000),
+            xp: Number(prof.xp ?? 0),
+            credits: Number(prof.credits ?? 0),
+            streak: Number(prof.streak ?? 0),
+            college: prof.college || prof.department || 'College',
+            city: prof.city || '',
+            state: prof.state || '',
+            country: prof.country || '',
+            challenge_wins: Number(prof.challenge_wins ?? 0),
+            activity_count: Number(prof.activity_count ?? 0)
           };
-        } else {
-          currentProfile = {
-            id: 'guest',
-            full_name: 'Campus Learner',
-            rr: 1000,
-            xp: 50,
-            credits: 100,
-            streak: 1,
-            college: 'Campus Member',
-            city: 'Haldwani',
-            state: 'Uttarakhand',
-            country: 'India',
-            challenge_wins: 0
-          };
-        }
 
-        // 4. Fetch ONLY real registered peers across Supabase & Local Accounts
-        if (window.GyanSetuAuth?.getAllRegisteredUsers) {
-          allPeers = await window.GyanSetuAuth.getAllRegisteredUsers();
-        } else if (window.sb) {
-          const { data: peers } = await sb.from('profiles').select('*').order('rr', { ascending: false }).limit(50);
-          allPeers = peers || [];
-        } else {
+                // 4. Fetch leaderboard users directly from Supabase only.
+        const { data: peers, error: peersError } = await window.sbClient
+          .from('profiles')
+          .select('id, email, full_name, department, role, study_track, credits, xp, rr, streak, college, city, state, country, challenge_wins, activity_count')
+          .order('rr', { ascending: false })
+          .limit(50);
+
+        if (peersError) {
+          console.error('[GyanSetu] Leaderboard fetch failed:', peersError);
           allPeers = [];
+        } else {
+          allPeers = (peers || [])
+            .filter(p => p && p.id && !String(p.id).startsWith('demo-'))
+            .map(p => ({
+              ...p,
+              rr: Number(p.rr ?? 1000),
+              xp: Number(p.xp ?? 0),
+              credits: Number(p.credits ?? 0),
+              streak: Number(p.streak ?? 0),
+              challenge_wins: Number(p.challenge_wins ?? 0),
+              activity_count: Number(p.activity_count ?? 0)
+            }));
         }
 
-        // 5. Strictly filter out any mock demo IDs (demo-*, etc.)
-        allPeers = allPeers.filter(p => p && !String(p.id || '').startsWith('demo-'));
-
-        // 6. Normalize fields for all registered peers
-        allPeers = allPeers.map(p => ({
-          ...p,
-          rr: p.rr != null && Number.isFinite(Number(p.rr)) ? Number(p.rr) : 1000,
-          xp: Number(p.xp) || 50,
-          credits: Number(p.credits) || 100,
-          streak: Number(p.streak) || 1,
-          college: p.college || p.department || 'Graphic Era Hill University',
-          city: p.city || 'Haldwani',
-          state: p.state || 'Uttarakhand',
-          country: p.country || 'India',
-          challenge_wins: Number(p.challenge_wins) || 0,
-          activity_count: Number(p.activity_count) || 0
-        }));
-
-        // 7. Ensure active user profile is included with latest real-time credits & XP
-        if (currentProfile && currentProfile.id !== 'guest') {
-          const existingIdx = allPeers.findIndex(p => 
-            p.id === currentProfile.id || 
-            (p.email && currentProfile.email && p.email.toLowerCase() === currentProfile.email.toLowerCase()) ||
-            p.full_name === currentProfile.full_name
-          );
-          if (existingIdx >= 0) {
-            allPeers[existingIdx] = { ...allPeers[existingIdx], ...currentProfile };
-          } else {
-            allPeers.push(currentProfile);
-          }
-        } else if (allPeers.length === 0 && currentProfile) {
-          allPeers.push(currentProfile);
-        }
+                        // 7. The database results are authoritative.
+        // Do not overwrite them with cached profile data.
 
       } catch (e) {
         console.warn('Error loading leaderboard profile:', e);
@@ -563,72 +523,119 @@
       renderLeaderboardUI();
     }
 
-    // ── Render Pinned User Bar ────────────────────────────────────────
-    function updateUserNavAndPinnedBar() {
-      if (!currentProfile) return;
-      const rankInfo = calculateRank(currentProfile.rr || 1000);
+          // ── Render Pinned User Bar ────────────────────────────────────────
+      function updateUserNavAndPinnedBar() {
+        if (!currentProfile) return;
 
-      // Nav bar
-      document.getElementById('nav-user-credits').textContent = currentProfile.credits ?? 100;
-      document.getElementById('nav-user-xp').textContent = currentProfile.xp ?? 0;
-      document.getElementById('nav-user-rr').textContent = `${(currentProfile.rr || 1000).toLocaleString()} RR`;
-      document.getElementById('nav-user-emblem').innerHTML = renderRankEmblem(rankInfo.tierKey, 24);
+        const rr = Number(currentProfile.rr ?? 1000);
+        const credits = Number(currentProfile.credits ?? 0);
+        const xp = Number(currentProfile.xp ?? 0);
+        const streak = Number(currentProfile.streak ?? 0);
+        const college = currentProfile.college || 'College not specified';
+        const rankInfo = calculateRank(rr);
 
-      // Pinned bottom bar
-      document.getElementById('bar-user-emblem').innerHTML = renderRankEmblem(rankInfo.tierKey, 40);
-      document.getElementById('bar-user-name').textContent = `You (${currentProfile.full_name})`;
-      document.getElementById('bar-user-rank-badge').textContent = rankInfo.fullName;
-      document.getElementById('bar-user-rank-badge').className = `rounded-full px-2 py-0.5 text-[10px] font-extrabold border ${rankInfo.badgeBg}`;
-      document.getElementById('bar-rr-display').textContent = `${(currentProfile.rr || 1000).toLocaleString()} RR`;
-      document.getElementById('bar-user-streak').textContent = currentProfile.streak ?? 12;
-      const barCredits = document.getElementById('bar-user-credits');
-      if (barCredits) barCredits.textContent = (currentProfile.credits ?? 100).toLocaleString();
+        // Navigation bar
+        document.getElementById('nav-user-credits').textContent = credits;
+        document.getElementById('nav-user-xp').textContent = xp;
+        document.getElementById('nav-user-rr').textContent =
+          `${rr.toLocaleString()} RR`;
+        document.getElementById('nav-user-emblem').innerHTML =
+          renderRankEmblem(rankInfo.tierKey, 24);
 
-      document.getElementById('bar-next-rank').textContent = rankInfo.nextRankName;
-      document.getElementById('bar-rr-needed').textContent = rankInfo.rrToNext > 0 ? `${rankInfo.rrToNext} RR needed` : 'Max Tier';
-      document.getElementById('bar-rr-fill').style.width = `${rankInfo.progressPct}%`;
+        // Pinned bottom bar
+        document.getElementById('bar-user-emblem').innerHTML =
+          renderRankEmblem(rankInfo.tierKey, 40);
+        document.getElementById('bar-user-name').textContent =
+          `You (${currentProfile.full_name})`;
+        document.getElementById('bar-user-rank-badge').textContent =
+          rankInfo.fullName;
+        document.getElementById('bar-user-rank-badge').className =
+          `rounded-full px-2 py-0.5 text-[10px] font-extrabold border ${rankInfo.badgeBg}`;
+        document.getElementById('bar-rr-display').textContent =
+          `${rr.toLocaleString()} RR`;
+        document.getElementById('bar-user-streak').textContent = streak;
 
-      // Calculate position within current territory & college
-      const sortedGlobal = [...allPeers].sort(comparePeers);
-      const globalPos = sortedGlobal.findIndex(p => p.id === currentProfile.id || p.full_name === currentProfile.full_name) + 1;
-      const collegePeers = allPeers.filter(p => (p.college || 'Graphic Era Hill University') === (currentProfile.college || 'Graphic Era Hill University')).sort(comparePeers);
-      const collegePos = collegePeers.findIndex(p => p.id === currentProfile.id || p.full_name === currentProfile.full_name) + 1;
+        const barCredits = document.getElementById('bar-user-credits');
+        if (barCredits) barCredits.textContent = credits.toLocaleString();
 
-      document.getElementById('bar-global-rank').textContent = globalPos > 0 ? globalPos : 8;
-      document.getElementById('bar-college-rank').textContent = collegePos > 0 ? collegePos : 4;
-      document.getElementById('bar-user-meta').innerHTML = `Global #<strong class="text-ink">${globalPos > 0 ? globalPos : 8}</strong> &bull; College #<strong class="text-ink">${collegePos > 0 ? collegePos : 4}</strong> &bull; ${escapeHtml(currentProfile.college || 'Graphic Era Hill University')}`;
-    }
+        document.getElementById('bar-next-rank').textContent =
+          rankInfo.nextRankName;
+        document.getElementById('bar-rr-needed').textContent =
+          rankInfo.rrToNext > 0 ? `${rankInfo.rrToNext} RR needed` : 'Max Tier';
+        document.getElementById('bar-rr-fill').style.width =
+          `${rankInfo.progressPct}%`;
 
-    // ── Deterministic Peer Comparison (Tie-Breaking) ─────────────────
-    function comparePeers(a, b) {
-      const scoreA = window.calculateLeaderboardScore
-        ? window.calculateLeaderboardScore(a)
-        : (Number(a.rr) || 1000);
-      const scoreB = window.calculateLeaderboardScore
-        ? window.calculateLeaderboardScore(b)
-        : (Number(b.rr) || 1000);
+        // Calculate actual leaderboard positions
+        const sortedGlobal = [...allPeers].sort(comparePeers);
+        const globalPos =
+          sortedGlobal.findIndex(p => p.id === currentProfile.id) + 1;
 
-      // Higher combined leaderboard score
-      if (scoreB !== scoreA) return scoreB - scoreA;
+        const collegePeers = allPeers
+          .filter(p => p.college && p.college === currentProfile.college)
+          .sort(comparePeers);
 
-      // Stable tie-breaker
-      return String(a.id || a.full_name).localeCompare(String(b.id || b.full_name));
-    }
+        const collegePos =
+          collegePeers.findIndex(p => p.id === currentProfile.id) + 1;
+
+        document.getElementById('bar-global-rank').textContent =
+          globalPos > 0 ? globalPos : '—';
+        document.getElementById('bar-college-rank').textContent =
+          collegePos > 0 ? collegePos : '—';
+
+        document.getElementById('bar-user-meta').innerHTML =
+          `Global #<strong class="text-ink">${globalPos > 0 ? globalPos : '—'}</strong> &bull; College #<strong class="text-ink">${collegePos > 0 ? collegePos : '—'}</strong> &bull; ${escapeHtml(college)}`;
+      }
+
+      // ── Deterministic Peer Comparison (Tie-Breaking) ─────────────────
+      function comparePeers(a, b) {
+        const scoreA = window.calculateLeaderboardScore
+          ? window.calculateLeaderboardScore(a)
+          : (Number(a.rr) || 1000);
+        const scoreB = window.calculateLeaderboardScore
+          ? window.calculateLeaderboardScore(b)
+          : (Number(b.rr) || 1000);
+
+        // Higher combined leaderboard score
+        if (scoreB !== scoreA) return scoreB - scoreA;
+
+        // Stable tie-breaker
+        return String(a.id || a.full_name).localeCompare(String(b.id || b.full_name));
+      }
 
     // ── Filter and Render UI ──────────────────────────────────────────
     function renderLeaderboardUI() {
       // 1. Filter by territory
       let filtered = [...allPeers];
 
-      if (activeScope === 'country') {
-        filtered = filtered.filter(p => (p.country || 'India').toLowerCase() === 'india');
-      } else if (activeScope === 'state') {
-        filtered = filtered.filter(p => (p.state || 'Uttarakhand').toLowerCase() === (currentProfile?.state || 'Uttarakhand').toLowerCase());
-      } else if (activeScope === 'city') {
-        filtered = filtered.filter(p => (p.city || 'Haldwani').toLowerCase() === (currentProfile?.city || 'Haldwani').toLowerCase());
-      } else if (activeScope === 'college') {
-        filtered = filtered.filter(p => (p.college || 'Graphic Era Hill University').toLowerCase().includes('graphic era'));
-      }
+              if (activeScope === 'country') {
+          filtered = filtered.filter(
+            p => p.country && p.country.toLowerCase() === 'india'
+          );
+        } else if (activeScope === 'state') {
+          const userState = currentProfile?.state;
+          filtered = userState
+            ? filtered.filter(
+                p => p.state &&
+                  p.state.toLowerCase() === userState.toLowerCase()
+              )
+            : [];
+        } else if (activeScope === 'city') {
+          const userCity = currentProfile?.city;
+          filtered = userCity
+            ? filtered.filter(
+                p => p.city &&
+                  p.city.toLowerCase() === userCity.toLowerCase()
+              )
+            : [];
+        } else if (activeScope === 'college') {
+          const userCollege = currentProfile?.college;
+          filtered = userCollege
+            ? filtered.filter(
+                p => p.college &&
+                  p.college.toLowerCase() === userCollege.toLowerCase()
+              )
+            : [];
+        }
 
       // 2. Filter by search query
       if (searchQuery.trim()) {
@@ -676,10 +683,12 @@
 
       container.innerHTML = podiumOrder.map(item => {
         if (!item.peer) return '';
-        const rankInfo = calculateRank(item.peer.rr || 1000);
-        const score = window.calculateLeaderboardScore
-          ? window.calculateLeaderboardScore(item.peer)
-          : (item.peer.rr || 1000);
+                  const peerRR = Number(item.peer.rr ?? 0);
+          const peerCredits = Number(item.peer.credits ?? 0);
+          const rankInfo = calculateRank(peerRR);
+          const score = window.calculateLeaderboardScore
+            ? window.calculateLeaderboardScore(item.peer)
+            : peerRR;
         const isMe = currentProfile && (item.peer.id === currentProfile.id || item.peer.full_name === currentProfile.full_name);
 
         return `
@@ -696,12 +705,13 @@
               <p class="text-[10px] text-slate-400 truncate max-w-[140px]">${escapeHtml(item.peer.college || 'Campus Member')}</p>
             </div>
 
-            <div class="mt-3 w-full border-t border-slate-100 pt-2 flex items-center justify-between text-xs">
-              <span class="rounded-full px-2 py-0.5 text-[10px] font-extrabold ${rankInfo.badgeBg}">${rankInfo.fullName}</span>
-              <div class="text-right">
-                <span class="font-black font-mono text-ink">${score.toLocaleString()} Score</span>
-                <span class="block text-[10px] font-semibold text-slate-400">${(item.peer.rr || 1000).toLocaleString()} RR</span>
-                <span class="block text-[10px] font-black text-[#2F6F11]">🪙 ${(item.peer.credits || 100).toLocaleString()}</span>
+                          <div class="mt-3 w-full border-t border-slate-100 pt-2 flex items-center justify-between text-xs">
+                <span class="rounded-full px-2 py-0.5 text-[10px] font-extrabold ${rankInfo.badgeBg}">${rankInfo.fullName}</span>
+                <div class="text-right">
+                  <span class="font-black font-mono text-ink">${score.toLocaleString()} Score</span>
+                  <span class="block text-[10px] font-semibold text-slate-400">${peerRR.toLocaleString()} RR</span>
+                  <span class="block text-[10px] font-black text-[#2F6F11]">🪙 ${peerCredits.toLocaleString()}</span>
+                </div>
               </div>
             </div>
           </div>`;
@@ -721,10 +731,14 @@
 
       container.innerHTML = peers.map((peer, idx) => {
         const rank = idx + 1;
-        const rankInfo = calculateRank(peer.rr || 1000);
+        const peerRR = Number(peer.rr ?? 0);
+        const peerCredits = Number(peer.credits ?? 0);
+        const peerXP = Number(peer.xp ?? 0);
+        const peerStreak = Number(peer.streak ?? 0);
+        const rankInfo = calculateRank(peerRR);
         const score = window.calculateLeaderboardScore
           ? window.calculateLeaderboardScore(peer)
-          : (peer.rr || 1000);
+          : peerRR;
         const isMe = currentProfile && (peer.id === currentProfile.id || peer.full_name === currentProfile.full_name);
 
         let rankBadgeClass = 'text-slate-500 font-mono font-bold';
@@ -746,35 +760,32 @@
                 ${renderRankEmblem(rankInfo.tierKey, 32)}
               </div>
               <div class="min-w-0">
-                <p class="text-xs font-extrabold text-ink truncate">
-                  ${escapeHtml(peer.full_name)}
-                  ${isMe ? '<span class="ml-1 inline-block rounded-full bg-[#0B1F17] px-1.5 py-0.2 text-[9px] font-black text-[#B9F044]">YOU</span>' : ''}
-                </p>
-                <p class="text-[10px] text-slate-400 truncate">
-                  ${escapeHtml(peer.college || 'Graphic Era Hill University')} &bull; ${escapeHtml(peer.city || 'Haldwani')}
-                </p>
+                  <p class="text-xs font-extrabold text-ink truncate">
+                    ${escapeHtml(peer.full_name || 'Student')}
+                    ${isMe ? '<span class="ml-1 inline-block rounded-full bg-[#0B1F17] px-1.5 py-0.2 text-[9px] font-black text-[#B9F044]">YOU</span>' : ''}
+                  </p>
+                  <p class="text-[10px] text-slate-400 truncate">
+                    ${escapeHtml(peer.college || 'College not specified')} &bull; ${escapeHtml(peer.city || 'City not specified')}
+                  </p>
               </div>
             </div>
 
-            <!-- Rating, Rank & Credits Badge -->
-            <div class="col-span-4 sm:col-span-3 text-right">
-              <p class="text-xs font-black font-mono text-ink">${score.toLocaleString()} <span class="text-[10px] text-slate-400">Score</span></p>
-              <p class="text-[10px] font-semibold text-slate-400">${(peer.rr || 1000).toLocaleString()} RR</p>
-              <div class="flex items-center justify-end gap-1.5 mt-0.5">
-                <span class="inline-block rounded-full px-2 py-0.5 text-[9px] font-extrabold ${rankInfo.badgeBg}">
-                  ${rankInfo.fullName}
-                </span>
-                <span class="inline-flex items-center gap-0.5 rounded-full bg-[#B9F044]/20 border border-[#B9F044]/40 px-1.5 py-0.5 text-[9px] font-black text-[#2F6F11]">
-                  🪙 ${(peer.credits || 100).toLocaleString()}
-                </span>
+                            <p class="text-[10px] font-semibold text-slate-400">${peerRR.toLocaleString()} RR</p>
+                <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                  <span class="inline-block rounded-full px-2 py-0.5 text-[9px] font-extrabold ${rankInfo.badgeBg}">
+                    ${rankInfo.fullName}
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-[#B9F044]/20 border border-[#B9F044]/40 px-1.5 py-0.5 text-[9px] font-black text-[#2F6F11]">
+                    🪙 ${peerCredits.toLocaleString()}
+                  </span>
+                </div>
               </div>
-            </div>
 
-            <!-- Activity Stats & Lifetime XP -->
-            <div class="hidden sm:block sm:col-span-2 text-right text-xs">
-              <p class="text-[11px] font-extrabold text-violet-700 font-mono">⭐ ${(peer.xp || 50).toLocaleString()} XP</p>
-              <p class="text-[10px] text-slate-500 font-medium">🏆 ${peer.challenge_wins || 0}W &bull; 🔥 ${peer.streak || 1}d</p>
-            </div>
+              <!-- Activity Stats & Lifetime XP -->
+              <div class="hidden sm:block sm:col-span-2 text-right text-xs">
+                <p class="text-[11px] font-extrabold text-violet-700 font-mono">⭐ ${peerXP.toLocaleString()} XP</p>
+                <p class="text-[10px] text-slate-500 font-medium">🏆 ${Number(peer.challenge_wins ?? 0)}W &bull; 🔥 ${peerStreak}d</p>
+              </div>
 
           </div>`;
       }).join('');

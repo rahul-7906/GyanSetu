@@ -32,10 +32,8 @@
   }
 
   function getSupabaseClient() {
-    if (!window.supabase || typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_ANON === 'undefined') return null;
-    if (!SUPABASE_URL || !SUPABASE_ANON || SUPABASE_ANON.includes('*')) return null;
-    try { return window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON); } catch (e) { return null; }
-  }
+  return window.sbClient || null;
+}
 
   function saveRemoteNotification(recipientId, senderId, notif) {
     var sb = getSupabaseClient();

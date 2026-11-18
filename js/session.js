@@ -22,8 +22,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ── Supabase client ────────────────────────────────────────────────────────
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+    // ── Shared Supabase client ───────────────────────────────────────────────
+  const sb = window.sbClient;
 
+  if (!sb) {
+    console.error('[GyanSetu] Shared Supabase client is unavailable.');
+    return;
+  }
   // ── Local state ────────────────────────────────────────────────────────────
   let myName          = '';
   let myUserId        = null;
@@ -174,18 +179,18 @@ document.addEventListener('DOMContentLoaded', () => {
   async function populateMentorOptions() {
     const select = document.getElementById('mentor-name-input');
     const status = document.getElementById('mentor-options-status');
-    if (!select || !window.GyanSetuAuth?.getAllRegisteredUsers) return;
+    if (!select || !window.GyanSetuAuth?.getAuthenticatedMentors) return;
     try {
       const authData = await window.GyanSetuAuth.getCurrentUser();
       if (authData?.user) myUserId = authData.user.id;
       if (authData?.profile) myProfile = authData.profile;
-      const users = await window.GyanSetuAuth.getAllRegisteredUsers();
-      const mentors = users
-        .filter(user => user && user.id && user.id !== myUserId)
+            const mentors = (await window.GyanSetuAuth.getAuthenticatedMentors())
         .filter(user => user.availability !== 'offline' && user.availability !== 'busy')
-        .sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
+        .sort((a, b) =>
+          String(a.full_name || '').localeCompare(String(b.full_name || ''))
+        );
 
-      select.innerHTML = '<option value="">Select a mentor</option>';
+       select.innerHTML = '<option value="">Select a mentor</option>';
       mentors.forEach(user => {
         const option = document.createElement('option');
         option.value = user.id;

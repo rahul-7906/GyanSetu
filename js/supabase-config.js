@@ -24,13 +24,25 @@
   // Set this from the deployment environment after generating VAPID keys.
   window.GYANSETU_VAPID_PUBLIC_KEY = window.ENV_GYANSETU_VAPID_PUBLIC_KEY || '';
 
-  // Initialize global clients if supabase SDK is already loaded
-  function initClient() {
-    if (typeof window.supabase !== 'undefined' && typeof window.supabase.createClient === 'function') {
+    function initClient() {
+    if (window.sbClient) {
+      window.sb = window.sbClient;
+      return;
+    }
+
+    if (
+      typeof window.supabase !== 'undefined' &&
+      typeof window.supabase.createClient === 'function'
+    ) {
       try {
-        window.sbClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON);
+        window.sbClient = window.supabase.createClient(
+          window.SUPABASE_URL,
+          window.SUPABASE_ANON
+        );
         window.sb = window.sbClient;
-      } catch (e) {}
+      } catch (e) {
+        console.error('[GyanSetu] Supabase initialization failed:', e);
+      }
     }
   }
 

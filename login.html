@@ -307,11 +307,18 @@
 
     // ── Check if already logged in ──────────────────────────────────
     if (window.GyanSetuAuth) {
-      window.GyanSetuAuth.getCurrentUser().then(userObj => {
-        if (userObj?.user && !sessionStorage.getItem('gyansetu_demo_mode')) {
-          window.location.href = 'dashboard.html';
-        }
-      });
+              window.GyanSetuAuth.getCurrentUser().then(userObj => {
+          if (
+            userObj?.user &&
+            userObj?.profile &&
+            !userObj?.incomplete &&
+            !sessionStorage.getItem('gyansetu_demo_mode')
+          ) {
+            window.location.href = 'dashboard.html';
+          }
+        }).catch(error => {
+          console.warn('[GyanSetu] Existing session check failed:', error);
+        });
     }
 
     // ── Tab switching ────────────────────────────────────────────────
@@ -421,14 +428,12 @@
           return;
         }
 
-        // If unconfirmed in Supabase, silently auto-activate and enter dashboard seamlessly
-        if (res.isUnconfirmed) {
-          await window.GyanSetuAuth.bypassEmailConfirmation(email);
-          showSuccess('✅ Login successful! Redirecting…');
-          sessionStorage.removeItem('gyansetu_demo_mode');
-          setTimeout(() => { window.location.href = getDestinationUrl(); }, 500);
-          return;
-        }
+                  // Email confirmation is required before signing in.
+          if (res.isUnconfirmed) {
+            showError('Please confirm your email address before signing in. Check your inbox for the confirmation link.');
+            setLoading(btn, false, 'Sign In to GyanSetu');
+            return;
+          }
 
         // Show failure message
         showError(res.error || 'Invalid email or password.');
@@ -461,33 +466,35 @@
       setLoading(btn, true, 'Creating Account…');
 
       try {
-        const res = await window.GyanSetuAuth.signUp({
+                const res = await window.GyanSetuAuth.signUp({
           email: email,
           password: pass,
           fullName: firstName + ' ' + lastName,
           department: dept,
-          role: role,
           studyTrack: studyTrack
         });
 
         if (res.success) {
           setLoading(btn, false, 'Create Free Account →');
-          // Switch to Sign In tab
           switchTab('signin');
 
-          // Pre-fill email and password into Sign In form
           const signinEmail = document.getElementById('signin-email');
           if (signinEmail) signinEmail.value = email;
+
           const signinPass = document.getElementById('signin-password');
           if (signinPass) {
-            signinPass.value = pass;
-            signinPass.focus();
+            signinPass.value = '';
           }
 
-          // Show clean, professional notification
-          showSuccess('🎉 Successfully registered! Now sign in to continue.');
+          if (res.needsEmailConfirmation) {
+            showSuccess('📧 Account created! Please check your email and confirm your email address before signing in.');
+          } else {
+            showSuccess('🎉 Account created successfully! You can now sign in.');
+          }
+
           return;
         }
+
 
         showError(res.error || 'Failed to create account.');
         setLoading(btn, false, 'Create Free Account →');

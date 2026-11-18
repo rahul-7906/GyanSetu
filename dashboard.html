@@ -2759,15 +2759,6 @@
         });
       }
 
-      if (window.GyanSetuAuth?.recordUserActivity) {
-        window.GyanSetuAuth.recordUserActivity(currentUserId, {
-          type: 'NOTE_CONTRIBUTION',
-          subject: subject,
-          title: title,
-          xp: 25,
-          credits: 10
-        });
-      }
 
       renderNotesGrid();
 
@@ -3034,25 +3025,19 @@
         console.warn('Error reading profile:', e);
       }
 
-      if (!profile && cachedProfile) {
-        profile = cachedProfile;
-      }
+              // A real database profile is required; never trust cached or fabricated profiles.
+        if (!profile) {
+          console.error(
+            '[GyanSetu] Profile not found in database. Dashboard access stopped.'
+          );
 
-      // If user profile doesn't exist yet, construct fallback or upsert
-      if (!profile) {
-        const fallbackName = activeUser.user_metadata?.full_name || cachedProfile?.full_name || email.split('@')[0];
-        profile = {
-          id: userId,
-          email: email,
-          full_name: fallbackName,
-          department: activeUser.user_metadata?.department || cachedProfile?.department || 'CSE',
-          role: activeUser.user_metadata?.role || cachedProfile?.role || 'learner',
-          credits: 100,
-          xp: 50,
-          streak: 1
-        };
-        sbClient.from('profiles').upsert(profile).then(() => {}).catch(() => {});
-      }
+          await sbClient.auth.signOut();
+          localStorage.removeItem('gyansetu_active_user');
+          localStorage.removeItem('gyansetu_active_profile');
+
+          window.location.href = 'login.html';
+          return;
+        }
       currentProfile = profile;
       renderUser(profile, email);
       renderCurriculum(profile);
