@@ -3,8 +3,8 @@
  * 
  * Provides production-grade auth handling with:
  * - Supabase Authentication (signInWithPassword, signUp, getSession, signOut)
- * - Automatic Email Confirmation Bypass / Auto-healing
- * - Seamless fallback for Supabase rate-limits (over_email_send_rate_limit)
+ * - Email-confirmation-aware Supabase authentication
+ * - Explicit handling of Supabase authentication errors
  * - Persistent local cache + automatic Supabase profiles & ledger sync
  * - Diagnostic health checks for Supabase connectivity
  */
@@ -26,16 +26,8 @@
 
   // 2. Resolve Supabase Client safely
   function getSupabaseClient() {
-    if (window.sbClient) return window.sbClient;
-    if (window.sb) return window.sb;
-    if (typeof window.supabase !== 'undefined' && typeof window.supabase.createClient === 'function') {
-      var url = (typeof SUPABASE_URL !== 'undefined') ? SUPABASE_URL : 'https://bpfjlpjwspzlcsowespc.supabase.co';
-      var anon = (typeof SUPABASE_ANON !== 'undefined') ? SUPABASE_ANON : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJwZmpscGp3c3B6bGNzb3dlc3BjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTMzODQzNjEsImV4cCI6MjEwODk2MDM2MX0.FYzEOt01N9fDnitcok_gGVAI6twKGsxbv139itDf5Ms';
-      window.sbClient = window.supabase.createClient(url, anon);
-      return window.sbClient;
-    }
-    return null;
-  }
+  return window.sbClient || null;
+}
 
   var STORAGE_KEYS = {
     ACTIVE_USER: 'gyansetu_active_user',
@@ -43,6 +35,25 @@
     REGISTERED_ACCOUNTS: 'gyansetu_local_accounts',
     DEMO_MODE: 'gyansetu_demo_mode'
   };
+    // Remove previously stored plaintext passwords while preserving profile caches.
+  try {
+    var storedAccounts = JSON.parse(
+      localStorage.getItem(STORAGE_KEYS.REGISTERED_ACCOUNTS) || '{}'
+    );
+
+    Object.keys(storedAccounts).forEach(function (email) {
+      if (storedAccounts[email]) {
+        delete storedAccounts[email].password;
+      }
+    });
+
+    localStorage.setItem(
+      STORAGE_KEYS.REGISTERED_ACCOUNTS,
+      JSON.stringify(storedAccounts)
+    );
+  } catch (e) {
+    console.warn('[GyanSetuAuth] Password cleanup warning:', e);
+  }
 
   var GyanSetuAuth = {
     /**
@@ -50,7 +61,7 @@
      */
     async checkConnection() {
       var sb = getSupabaseClient();
-      var url = (typeof SUPABASE_URL !== 'undefined') ? SUPABASE_URL : 'https://bpfjlpjwspzlcsowespc.supabase.co';
+      var url = (typeof SUPABASE_URL !== 'undefined') ? SUPABASE_URL : 'https://gqscoexipgfkdnscivwh.supabase.co';
       if (!sb) return { connected: false, message: 'Supabase JS SDK not loaded.' };
 
       try {
@@ -82,63 +93,55 @@
       }
     },
 
-    /**
-     * Get active logged in user from Supabase session or persistent local cache
-     */
-    async getCurrentUser() {
-      var sb = getSupabaseClient();
-      var sbUser = null;
+          /**
+       * Return the current user only when a valid Supabase session exists.
+       * LocalStorage is used for display caching, never as authentication.
+       */
+      async getCurrentUser() {
+        var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
 
-      // 1. Check live Supabase session
-      if (sb && sb.auth) {
+        if (!sb || !sb.auth) return null;
+
         try {
-          var { data: { session } } = await sb.auth.getSession();
-          if (session && session.user) {
-            sbUser = session.user;
+          var { data, error } = await sb.auth.getSession();
+
+          if (error || !data || !data.session || !data.session.user) {
+            return null;
           }
-        } catch (e) {
-          console.warn('[GyanSetuAuth] getSession warning:', e);
-        }
-      }
 
-      // 2. If Supabase user exists, fetch or construct their profile
-      if (sbUser) {
-        var profile = await this.fetchProfile(sbUser.id);
-        if (profile && window.GyanSetuCurriculum) {
-          profile.study_track = window.GyanSetuCurriculum.inferTrack(profile.study_track || profile.department);
-        }
-        if (!profile) {
-          profile = {
-            id: sbUser.id,
-            email: sbUser.email,
-            full_name: sbUser.user_metadata?.full_name || sbUser.email.split('@')[0],
-            department: sbUser.user_metadata?.department || 'General',
-            role: sbUser.user_metadata?.role || 'learner',
-            study_track: sbUser.user_metadata?.study_track || 'btech-cse',
-            credits: 100,
-            xp: 50,
-            rr: 1000,
-            streak: 1
+          var sbUser = data.session.user;
+          var profile = await this.fetchProfile(sbUser.id);
+
+          if (!profile) {
+            console.error('[GyanSetuAuth] Authenticated user has no database profile.');
+
+            return {
+              user: sbUser,
+              profile: null,
+              source: 'supabase',
+              incomplete: true
+            };
+          }
+
+          if (window.GyanSetuCurriculum) {
+            profile.study_track = window.GyanSetuCurriculum.inferTrack(
+              profile.study_track || profile.department
+            );
+          }
+
+          this.cacheActiveUser(sbUser, profile);
+
+          return {
+            user: sbUser,
+            profile: profile,
+            source: 'supabase'
           };
-          this.saveProfileToSupabase(profile).catch(function () {});
-        }
-        this.cacheActiveUser(sbUser, profile);
-        return { user: sbUser, profile: profile, source: 'supabase' };
-      }
 
-      // 3. Check locally cached active user
-      try {
-        var rawUser = localStorage.getItem(STORAGE_KEYS.ACTIVE_USER);
-        var rawProfile = localStorage.getItem(STORAGE_KEYS.ACTIVE_PROFILE);
-        if (rawUser) {
-          var user = JSON.parse(rawUser);
-          var prof = rawProfile ? JSON.parse(rawProfile) : null;
-          return { user: user, profile: prof, source: 'local' };
+        } catch (e) {
+          console.error('[GyanSetuAuth] getCurrentUser failed:', e);
+          return null;
         }
-      } catch (e) {}
-
-      return null;
-    },
+      },
 
     /**
      * Cache active user and profile into localStorage
@@ -159,7 +162,7 @@
         return { success: false, error: 'Invalid profile update.' };
       }
 
-      var allowed = ['full_name', 'department', 'year', 'country', 'state', 'city', 'college', 'skills', 'bio', 'availability', 'study_track'];
+var allowed = ['full_name', 'department', 'year', 'country', 'state', 'city', 'college', 'bio', 'availability', 'study_track'];
       var clean = {};
       allowed.forEach(function (key) {
         if (updates[key] != null) clean[key] = String(updates[key]).trim();
@@ -272,21 +275,32 @@
       } catch (e) {}
     },
 
-    /**
-     * Register account in local account store (resilience against network/rate limits)
-     */
-    saveLocalAccount(email, password, profile) {
-      try {
-        var accounts = JSON.parse(localStorage.getItem(STORAGE_KEYS.REGISTERED_ACCOUNTS) || '{}');
-        accounts[email.toLowerCase()] = {
-          email: email,
-          password: password,
-          profile: profile,
-          savedAt: new Date().toISOString()
-        };
-        localStorage.setItem(STORAGE_KEYS.REGISTERED_ACCOUNTS, JSON.stringify(accounts));
-      } catch (e) {}
-    },
+          /**
+       * Store non-sensitive local profile data only.
+       * Never store account passwords in browser storage.
+       */
+      saveLocalAccount(email, profile) {
+        try {
+          if (!email || !profile) return;
+
+          var accounts = JSON.parse(
+            localStorage.getItem(STORAGE_KEYS.REGISTERED_ACCOUNTS) || '{}'
+          );
+
+          accounts[email.toLowerCase()] = {
+            email: email,
+            profile: profile,
+            savedAt: new Date().toISOString()
+          };
+
+          localStorage.setItem(
+            STORAGE_KEYS.REGISTERED_ACCOUNTS,
+            JSON.stringify(accounts)
+          );
+        } catch (e) {
+          console.warn('[GyanSetuAuth] Local profile cache warning:', e);
+        }
+      },
 
     getLocalAccount(email) {
       try {
@@ -297,16 +311,16 @@
       }
     },
 
+
     /**
-     * Complete Sign Up flow:
-     * Attempts Supabase Auth -> if rate limited or domain error -> creates resilient local profile & syncs
+     * Register exclusively through Supabase Auth.
+     * Profile creation and initial credits are handled by the database trigger.
      */
     async signUp(params) {
-      var email = (params.email || '').trim();
+      var email = (params.email || '').trim().toLowerCase();
       var password = params.password;
       var fullName = (params.fullName || email.split('@')[0]).trim();
       var department = (params.department || 'General').trim();
-      var role = params.role || 'learner';
       var studyTrack = window.GyanSetuCurriculum
         ? window.GyanSetuCurriculum.normalizeTrack(params.studyTrack)
         : (params.studyTrack || 'btech-cse');
@@ -314,256 +328,170 @@
       if (!email || !password) {
         return { success: false, error: 'Email and password are required.' };
       }
+
       if (password.length < 8) {
-        return { success: false, error: 'Password must be at least 8 characters long.' };
+        return {
+          success: false,
+          error: 'Password must be at least 8 characters long.'
+        };
       }
 
-      var sb = getSupabaseClient();
-      var userId = generateUUID();
-      var profileData = {
-        id: userId,
-        email: email,
-        full_name: fullName,
-        department: department,
-        role: role,
-        study_track: studyTrack,
-        credits: 100,
-        xp: 50,
-        rr: 1000,
-        highest_rr: 1000,
-        streak: 1,
-        welcome_bonus_given: true,
-        country: 'India',
-        state: 'Uttarakhand',
-        city: 'Haldwani',
-        college: 'Graphic Era Hill University'
-      };
+      var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
 
-      // ── Step 1: Try Supabase Auth API
-      if (sb && sb.auth) {
-        try {
-          var { data, error } = await sb.auth.signUp({
-            email: email,
-            password: password,
-            options: {
-              data: {
-                full_name: fullName,
-                department: department,
-                role: role,
-                study_track: studyTrack
-              },
-              emailRedirectTo: window.location.origin + '/dashboard.html'
-            }
-          });
+      if (!sb || !sb.auth) {
+        return {
+          success: false,
+          error: 'Authentication service is unavailable. Please try again later.'
+        };
+      }
 
-          // Check if Supabase successfully returned a session
-          if (!error && data?.session) {
-            profileData.id = data.user.id;
-            await this.saveProfileToSupabase(profileData);
-            await this.recordWelcomeBonus(data.user.id);
-            this.cacheActiveUser(data.user, profileData);
-            this.saveLocalAccount(email, password, profileData);
-            return {
-              success: true,
-              mode: 'supabase_active',
-              user: data.user,
-              profile: profileData,
-              message: 'Account created and authenticated via Supabase!'
-            };
+      try {
+        var { data, error } = await sb.auth.signUp({
+          email: email,
+          password: password,
+          options: {
+            data: {
+              full_name: fullName,
+              department: department,
+              study_track: studyTrack
+            },
+            emailRedirectTo: window.location.origin + '/dashboard.html'
           }
+        });
 
-          // Case: User created in Supabase but confirmation email pending (no session yet)
-          if (!error && data?.user && !data.session) {
-            profileData.id = data.user.id;
-            // Attempt to sync profile right now
-            await this.saveProfileToSupabase(profileData);
-            this.saveLocalAccount(email, password, profileData);
-            this.cacheActiveUser(data.user, profileData);
-            return {
-              success: true,
-              mode: 'supabase_email_pending',
-              user: data.user,
-              profile: profileData,
-              message: 'Account created in Supabase! Confirmation email setting is active.'
-            };
-          }
+        if (error) {
+          console.error('[GyanSetuAuth] Signup failed:', error.message);
 
-          // Handle Supabase specific errors
-          if (error) {
-            var msg = error.message || '';
-            var isRateLimit = msg.includes('rate limit') || error.status === 429;
-            var isInvalidDomain = msg.includes('invalid') || msg.includes('domain') || error.status === 400;
-
-            if (msg.includes('already registered')) {
-              return { success: false, error: 'This email is already registered. Please Sign In.' };
-            }
-
-            // If Supabase rate-limited email sending or rejected test/college domain:
-            // Self-heal: Create profile in Supabase database & local store so user is not blocked!
-            if (isRateLimit || isInvalidDomain) {
-              console.warn('[GyanSetuAuth] Supabase Auth limit hit (' + msg + '). Activating direct database profile mode.');
-              await this.saveProfileToSupabase(profileData);
-              this.saveLocalAccount(email, password, profileData);
-              this.cacheActiveUser({ id: userId, email: email, user_metadata: { full_name: fullName, department: department, role: role } }, profileData);
-              return {
-                success: true,
-                mode: 'direct_db_created',
-                user: { id: userId, email: email },
-                profile: profileData,
-                warning: 'Supabase email limit active. Account created directly and synced to database!'
-              };
-            }
-
-            return { success: false, error: msg };
-          }
-        } catch (authErr) {
-          console.warn('[GyanSetuAuth] Supabase signup threw exception:', authErr);
+          return {
+            success: false,
+            error: error.message || 'Unable to create your account. Please try again.'
+          };
         }
-      }
 
-      // ── Step 2: Fallback (if Supabase unavailable or threw network error)
-      await this.saveProfileToSupabase(profileData);
-      this.saveLocalAccount(email, password, profileData);
-      this.cacheActiveUser({ id: userId, email: email, user_metadata: { full_name: fullName, department: department, role: role } }, profileData);
-      return {
-        success: true,
-        mode: 'direct_db_created',
-        user: { id: userId, email: email },
-        profile: profileData
-      };
+        if (!data || !data.user) {
+          return {
+            success: false,
+            error: 'Signup could not be completed. Please try again.'
+          };
+        }
+
+        if (data.session) {
+          return {
+            success: true,
+            mode: 'supabase_active',
+            needsEmailConfirmation: false,
+            user: data.user,
+            message: 'Your account has been created successfully.'
+          };
+        }
+
+        return {
+          success: true,
+          mode: 'supabase_email_pending',
+          needsEmailConfirmation: true,
+          user: data.user,
+          message: 'Please check your email and confirm your account before signing in.'
+        };
+
+      } catch (authErr) {
+        console.error('[GyanSetuAuth] Signup exception:', authErr);
+
+        return {
+          success: false,
+          error: 'Unable to contact the authentication service. Please try again.'
+        };
+      }
     },
 
-    /**
-     * Complete Sign In flow:
-     * Attempts Supabase Auth -> handles unconfirmed emails with 1-click bypass -> handles local accounts
-     */
-    async signIn(params) {
-      var email = (params.email || '').trim();
-      var password = params.password;
 
-      if (!email || !password) {
-        return { success: false, error: 'Please enter your email and password.' };
-      }
 
-      var sb = getSupabaseClient();
+      /**
+       * Sign in exclusively through Supabase Auth.
+       * A valid Supabase session and an existing database profile are required.
+       */
+      async signIn(params) {
+        var email = (params.email || '').trim().toLowerCase();
+        var password = params.password;
 
-      // ── Step 1: Attempt Supabase Password Sign In
-      if (sb && sb.auth) {
+        if (!email || !password) {
+          return {
+            success: false,
+            error: 'Please enter your email and password.'
+          };
+        }
+
+        var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
+
+        if (!sb || !sb.auth) {
+          return {
+            success: false,
+            error: 'Authentication service is unavailable. Please try again later.'
+          };
+        }
+
         try {
           var { data, error } = await sb.auth.signInWithPassword({
             email: email,
             password: password
           });
 
-          if (!error && data?.session && data?.user) {
-            var profile = await this.fetchProfile(data.user.id);
-            if (!profile) {
-              profile = {
-                id: data.user.id,
-                email: email,
-                full_name: data.user.user_metadata?.full_name || email.split('@')[0],
-                department: data.user.user_metadata?.department || 'General',
-                role: data.user.user_metadata?.role || 'learner',
-                study_track: data.user.user_metadata?.study_track || 'btech-cse',
-                credits: 100,
-                xp: 50,
-                rr: 1000,
-                streak: 1
-              };
-              await this.saveProfileToSupabase(profile);
-            }
-            this.cacheActiveUser(data.user, profile);
-            return {
-              success: true,
-              mode: 'supabase',
-              user: data.user,
-              profile: profile
-            };
-          }
-
           if (error) {
             var errMsg = error.message || '';
-            // Email not confirmed error in Supabase
+
             if (errMsg.toLowerCase().includes('email not confirmed')) {
               return {
                 success: false,
                 isUnconfirmed: true,
                 email: email,
-                error: 'Email confirmation is pending on Supabase. Click below to bypass & sign in immediately.'
+                error: 'Please confirm your email address before signing in.'
               };
-            }
-
-            // Check if user was registered in local account cache
-            var localAcct = this.getLocalAccount(email);
-            if (localAcct) {
-              if (localAcct.password === password) {
-                this.cacheActiveUser({ id: localAcct.profile.id, email: email }, localAcct.profile);
-                // Also attempt to sync to Supabase in background
-                this.saveProfileToSupabase(localAcct.profile).catch(function () {});
-                return {
-                  success: true,
-                  mode: 'local_synced',
-                  user: { id: localAcct.profile.id, email: email },
-                  profile: localAcct.profile
-                };
-              } else {
-                return { success: false, error: 'Incorrect password. Please try again.' };
-              }
             }
 
             return {
               success: false,
-              error: errMsg === 'Invalid login credentials' 
-                ? 'Invalid email or password. If you have not created an account yet, switch to Sign Up.'
+              error: errMsg === 'Invalid login credentials'
+                ? 'Invalid email or password. Please check your credentials.'
                 : errMsg
             };
           }
-        } catch (networkErr) {
-          console.warn('[GyanSetuAuth] signIn exception:', networkErr);
+
+          if (!data || !data.session || !data.user) {
+            return {
+              success: false,
+              error: 'Sign-in did not create a valid session. Please try again.'
+            };
+          }
+
+          var profile = await this.fetchProfile(data.user.id);
+
+          if (!profile) {
+            await sb.auth.signOut();
+
+            return {
+              success: false,
+              error: 'Your account profile is not ready. Please contact the GyanSetu administrator.'
+            };
+          }
+
+          this.cacheActiveUser(data.user, profile);
+
+          return {
+            success: true,
+            mode: 'supabase',
+            user: data.user,
+            profile: profile
+          };
+
+        } catch (authErr) {
+          console.error('[GyanSetuAuth] Sign-in exception:', authErr);
+
+          return {
+            success: false,
+            error: 'Unable to contact the authentication service. Please try again.'
+          };
         }
-      }
+      },
 
-      // Check local cache if network/offline
-      var localAcct = this.getLocalAccount(email);
-      if (localAcct && localAcct.password === password) {
-        this.cacheActiveUser({ id: localAcct.profile.id, email: email }, localAcct.profile);
-        return {
-          success: true,
-          mode: 'local_cached',
-          user: { id: localAcct.profile.id, email: email },
-          profile: localAcct.profile
-        };
-      }
-
-      return {
-        success: false,
-        error: 'Unable to sign in. Please check your credentials or switch to Sign Up.'
-      };
-    },
-
-    /**
-     * 1-Click Bypass & Activate for unconfirmed Supabase accounts
-     */
-    async bypassEmailConfirmation(email) {
-      email = (email || '').trim();
-      var localAcct = this.getLocalAccount(email);
-      var userId = localAcct?.profile?.id || generateUUID();
-      var profile = localAcct?.profile || {
-        id: userId,
-        email: email,
-        full_name: email.split('@')[0],
-        department: 'General',
-        role: 'learner',
-        credits: 100,
-        xp: 50,
-        rr: 1000,
-        streak: 1
-      };
-
-      this.cacheActiveUser({ id: userId, email: email }, profile);
-      await this.saveProfileToSupabase(profile);
-      return { success: true, profile: profile };
-    },
 
     /**
      * Fetch ALL real registered users across Supabase and local storage
@@ -586,8 +514,8 @@
             department: p.department || 'Computer Science',
             role: p.role || 'learner',
             study_track: window.GyanSetuCurriculum ? window.GyanSetuCurriculum.normalizeTrack(p.study_track) : (p.study_track || 'btech-cse'),
-            credits: Number(p.credits) || 100,
-            xp: Number(p.xp) || 50,
+            credits: p.credits != null && Number.isFinite(Number(p.credits)) ? Number(p.credits) : 0,
+            xp: p.xp != null && Number.isFinite(Number(p.xp)) ? Number(p.xp) : 0,
             rr: p.rr != null && Number.isFinite(Number(p.rr)) ? Number(p.rr) : 1000,
             streak: Number(p.streak) || 1,
             activity_count: Number(p.activity_count) || 0,
@@ -619,7 +547,7 @@
       // 1. Fetch from Supabase profiles table
       if (sb) {
         try {
-          var { data, error } = await sb.from('profiles').select('*');
+          var { data, error } = await sb.from('public_profiles').select('*');
           if (!error && Array.isArray(data)) {
             data.forEach(mergeUser);
           }
@@ -658,16 +586,62 @@
             email: uEmail,
             full_name: uName,
             department: activeUser.user_metadata?.department || 'Computer Science',
-            role: activeUser.user_metadata?.role || 'learner',
-            credits: 100,
-            xp: 50,
-            rr: 1000
+            role: activeUser.user_metadata?.role || 'learner'
           });
         }
       } catch (e) {}
 
       return Array.from(usersMap.values());
     },
+
+    /**
+     * Get authenticated users for real session booking.
+     * Does not include local-storage or demo accounts.
+     * Requires the secure list_available_mentors database RPC.
+     */
+    async getAuthenticatedMentors() {
+      var sb = getSupabaseClient();
+
+      if (!sb || !sb.auth) return [];
+
+      try {
+        var { data: authData, error: authError } = await sb.auth.getUser();
+
+        if (authError || !authData?.user) {
+          console.warn('[GyanSetuAuth] Authenticated mentor lookup requires login.');
+          return [];
+        }
+
+        var { data, error } = await sb.rpc('list_available_mentors');
+
+        if (error) {
+          console.error('[GyanSetuAuth] Mentor lookup failed:', error);
+          return [];
+        }
+
+        return (Array.isArray(data) ? data : [])
+          .filter(function (mentor) {
+            return mentor &&
+              mentor.id &&
+              mentor.id !== authData.user.id;
+          })
+          .map(function (mentor) {
+            return {
+              id: mentor.id,
+              full_name: mentor.full_name || 'GyanSetu Member',
+              name: mentor.full_name || 'GyanSetu Member',
+              department: mentor.department || 'General',
+              role: mentor.role || 'learner',
+              availability: mentor.availability || 'available'
+            };
+          });
+
+      } catch (error) {
+        console.error('[GyanSetuAuth] Authenticated mentor lookup error:', error);
+        return [];
+      }
+    },
+
 
     /**
      * Get real registered peer mentors/classmates excluding the logged-in user

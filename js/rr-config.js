@@ -100,9 +100,9 @@ function calculateLeaderboardScore(profile) {
   const wins = Math.max(0, Number(profile?.challenge_wins) || 0);
   const activity = Math.max(0, Number(profile?.activity_count) || 0);
   const xp = Math.max(0, Number(profile?.xp) || 0);
-  const credits = Math.max(0, Number(profile?.credits) || 0);
 
-  return Math.round(rr + (wins * 25) + (activity * 5) + (xp / 10) + (credits / 10));
+
+  return Math.round(rr + (wins * 25) + (activity * 5) + (xp / 10));
 }
 
 /**
@@ -449,7 +449,14 @@ async function recordRRTransaction(sb, params) {
   }
 
   // B. Demo mode fallback
-  const isDemo = String(userId).startsWith('demo') || (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('gyansetu_demo_mode') === 'true');
+  const isDemo = String(userId).startsWith('demo');
+
+if (!isDemo) {
+  return {
+    success: false,
+    error: 'Official RR rewards are temporarily disabled until server-side activity validation is implemented.'
+  };
+}
   const demo = (typeof window !== 'undefined' && window.GYANSETU_DEMO) ? window.GYANSETU_DEMO : null;
   if (isDemo && demo?.profile) {
     if (demo.profile.rr != null) currentRR = Number(demo.profile.rr);

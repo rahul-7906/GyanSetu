@@ -4,10 +4,8 @@
   var PUBLIC_KEY = window.GYANSETU_VAPID_PUBLIC_KEY || '';
 
   function getClient() {
-    if (window.sbClient) return window.sbClient;
-    if (!window.supabase || !window.SUPABASE_URL || !window.SUPABASE_ANON) return null;
-    try { return window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON); } catch (error) { return null; }
-  }
+  return window.sbClient || null;
+}
 
   function profileId() {
     try {

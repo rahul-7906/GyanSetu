@@ -182,13 +182,13 @@
         return passed;
       } catch (error) { $('test-result').textContent = '❌ ' + error.message; $('test-result').className = 'text-xs font-bold text-rose-300'; return false; }
     }
-    async function awardWinner() {
-      if (!supabaseClient || !window.recordRRTransaction || profile.id.startsWith('guest-')) return;
-      await window.recordRRTransaction(supabaseClient, { userId: profile.id, amount: 25, reason: 'Bug Hunt Arena victory', referenceType: 'BUG_HUNT', referenceId: roomCode + ':' + currentChallenge.id, idempotencyKey: 'BUG_HUNT:' + roomCode + ':' + profile.id });
-    }
-    function awardWinnerFor(userId) {
-      if (userId === profile.id) awardWinner();
-    }
+function awardWinner() {
+  // Official Bug Hunt RR rewards are disabled until winner validation is server-side.
+  return;
+}
+function awardWinnerFor(userId) {
+  if (userId === profile.id) awardWinner();
+}
     async function connect(code, host) {
       roomCode = code.toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 24); isHost = host; history.replaceState(null, '', 'bug-hunt.html?room=' + encodeURIComponent(roomCode));
       $('room-label').textContent = 'Room: ' + roomCode; setStatus('Connecting…');

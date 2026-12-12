@@ -136,7 +136,7 @@
               <i data-lucide="timer" class="h-3 w-3 sm:h-3.5 sm:w-3.5"></i> 15-Min Focused Live Sessions
             </span>
             <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 sm:px-3 sm:py-1 text-[10px] sm:text-xs font-bold text-emerald-800">
-              <i data-lucide="shield-check" class="h-3 w-3 sm:h-3.5 sm:w-3.5 text-emerald-600"></i> Protected Escrow
+              <i data-lucide="shield-check" class="h-3 w-3 sm:h-3.5 sm:w-3.5 text-emerald-600"></i> Protected Credit Transfer
             </span>
           </div>
           <h1 class="text-xl sm:text-2xl font-black text-[#0B1F17] leading-tight">Book a 1-on-1 Peer Session</h1>
@@ -167,8 +167,8 @@
 
           <label class="block">
             <div class="flex items-center justify-between mb-1">
-              <span class="label-text mb-0">Credits to offer (Held in Escrow)</span>
-              <span class="text-[10px] sm:text-[11px] text-emerald-700 font-bold">Safe Escrow Guarantee 🔒</span>
+              <span class="label-text mb-0">Credits to offer </span>
+              <span class="text-[10px] sm:text-[11px] text-emerald-700 font-bold">Transferred only on completion 🔒</span>
             </div>
             <!-- Segmented on mobile so input doesn't get squeezed -->
             <div class="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -190,7 +190,7 @@
           <div class="rounded-2xl border border-emerald-900/10 bg-[#F4FBEA] p-3 sm:p-3.5 flex items-start gap-2.5">
             <i data-lucide="shield-check" class="h-4 w-4 text-[#2F6F11] shrink-0 mt-0.5"></i>
             <p class="text-[11px] sm:text-xs text-slate-600 leading-relaxed">
-              <strong class="text-[#0B1F17]">Zero-Risk Escrow:</strong> Your credits remain safely locked until the mentor delivers the 15-minute session and you confirm completion.
+<strong class="text-[#0B1F17]">Secure Credit Transfer:</strong> Your balance is checked when you request a session. Credits are transferred to the mentor only after successful session completion.
             </p>
           </div>
 
@@ -240,13 +240,13 @@
               </div>
             </div>
 
-            <!-- Escrow Badge -->
+            <!-- Credit Transfer Status-->
             <div class="rounded-xl border border-emerald-900/15 bg-[#F4FBEA] px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between sm:block sm:text-right">
               <div class="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#2F6F11]">
-                <i data-lucide="lock" class="h-3 w-3"></i> Escrow Locked
+                <i data-lucide="clock" class="h-3 w-3"></i> Transfer Pending
               </div>
               <div class="text-xs font-bold text-slate-700">
-                <span id="learner-escrow-amount" class="text-xs sm:text-sm font-extrabold text-[#0B1F17]">15</span> credits protected
+                <span id="learner-escrow-amount" class="text-xs sm:text-sm font-extrabold text-[#0B1F17]">15</span> credits pending transfer
               </div>
             </div>
           </div>
@@ -342,11 +342,11 @@
             </a>
           </div>
 
-          <!-- Escrow verification reminder -->
+          <!-- Credit Transfer reminder -->
           <div class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 sm:p-3 flex items-start gap-2">
             <i data-lucide="shield-alert" class="h-4 w-4 text-amber-700 shrink-0 mt-0.5"></i>
             <p class="text-[10px] sm:text-[11px] text-amber-800 leading-relaxed">
-              <strong>Escrow Guarantee:</strong> Watch the lecture and collaborate. Once the mentor concludes or sends the verification quiz, confirming satisfaction will release the escrow credits.
+<strong>Credit Transfer:</strong> Your balance is checked when you request the session. Credits are transferred to your mentor only after the session is completed and the required quiz is passed.
             </p>
           </div>
         </div>
@@ -415,7 +415,7 @@
             <div id="satisfaction-no-options" class="hidden mt-4 space-y-2 border-t border-slate-100 pt-3">
               <div class="flex items-center gap-2 rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] sm:text-xs text-amber-800 mb-3">
                 <i data-lucide="shield-alert" class="h-4 w-4 shrink-0 text-amber-600"></i>
-                <p><strong>Credits Protected in Escrow.</strong> No credits released to mentor. Choose how you'd like to proceed:</p>
+<p><strong>Credit Transfer Status.</strong> Credits were transferred when the session was completed. Reporting an issue records it for review; it does not automatically reverse the transfer.</p>
               </div>
               <button id="opt-continue-same" class="w-full text-left rounded-xl border border-slate-200 p-2.5 text-xs font-bold text-slate-700 hover:border-[#B9F044] hover:bg-[#F4FBEA] transition">
                 1. Continue with the same mentor for a follow-up
@@ -489,10 +489,10 @@
               </div>
             </div>
 
-            <!-- Escrow Guarantee Badge -->
+            <!-- Credit Transfer Badge -->
             <div class="rounded-xl border border-emerald-900/15 bg-[#F4FBEA] px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between sm:block sm:text-right">
               <div class="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#2F6F11]">
-                <i data-lucide="shield-check" class="h-3 w-3"></i> Escrow Guaranteed
+                <i data-lucide="shield-check" class="h-3 w-3"></i> Earn on Completion
               </div>
               <div class="text-xs font-bold text-slate-700">
                 <span id="mentor-active-credits" class="text-xs sm:text-sm font-extrabold text-[#0B1F17]">15</span> credits to be earned
@@ -619,14 +619,14 @@
           </div>
         </div>
 
-        <!-- Verification Quiz & Escrow Completion Station -->
+<!-- Verification Quiz & Credit Transfer Station -->
         <div class="rounded-3xl border border-slate-200 bg-white p-4 sm:p-7 shadow-sm">
           <div id="mentor-completion-bar" class="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 sm:p-4 text-xs text-amber-900">
             <div class="flex items-center gap-2 font-black text-amber-900">
-              <i data-lucide="shield-check" class="h-4 w-4 text-amber-600 shrink-0"></i> Strict Escrow Protection Active
+<i data-lucide="shield-check" class="h-4 w-4 text-amber-600 shrink-0"></i> Credit Transfer Protection
             </div>
             <p class="mt-1 text-[11px] text-amber-800 leading-relaxed">
-              Credits remain safely locked in escrow during the 15-minute session. Send the verification quiz or confirm completion to transfer the credits to your balance.
+Credits are transferred from the learner to the mentor only after the session is completed and the learner passes the verification quiz.
             </p>
           </div>
 
@@ -664,7 +664,7 @@
               <span>Session Ready for Completion</span>
             </div>
             <p class="mt-1 text-[11px] text-emerald-800 leading-relaxed">
-              Confirming completion will transfer the agreed credits directly from learner escrow to your wallet and record the transaction in the ledger.
+Confirming completion will transfer the agreed credits from the learner's balance to your wallet and record the transaction in the ledger.
             </p>
             <button id="complete-session-btn" type="button" class="btn-pill mt-3.5 w-full rounded-xl bg-emerald-700 py-3 text-xs sm:text-sm font-black text-white transition hover:bg-emerald-800 shadow-md flex items-center justify-center gap-2 active:scale-[0.99]">
               <i data-lucide="coins" class="h-4 w-4 text-[#B9F044]"></i>

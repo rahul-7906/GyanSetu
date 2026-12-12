@@ -137,7 +137,11 @@ async function recordCreditTransaction(sb, params) {
       transaction: demoTx
     };
   }
-
+  // Real-account rewards are disabled until server-side validation is implemented.
+  return {
+    success: false,
+    error: 'Credit rewards are temporarily unavailable for registered accounts.'
+  };
   try {
     const effectiveKey = idempotencyKey || (referenceId ? `${referenceType}:${referenceId}:${userId}` : '');
 

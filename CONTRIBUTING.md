@@ -30,8 +30,13 @@ cp .env.example .env
 
 ### 3. Database Setup (Supabase)
 1. Open your Supabase project's **SQL Editor**.
-2. Run the provided SQL migration script: [`supabase_setup.sql`](./supabase_setup.sql).
-3. Ensure **"Confirm email"** is turned OFF in *Authentication -> Providers -> Email* for instantaneous registration.
+2. Execute these Supabase migrations in order using the SQL Editor:
+   - [`001_initial_backend.sql`](./supabase/migrations/001_initial_backend.sql)
+   - [`002_secure_session_functions.sql`](./supabase/migrations/002_secure_session_functions.sql)
+   - [`003_leaderboard_rpc.sql`](./supabase/migrations/003_leaderboard_rpc.sql)
+
+   For existing databases, review the current schema and policies before applying migrations.
+3. Configure Supabase Authentication -> Providers -> Email according to the application’s email-verification requirements. Keep email confirmation enabled for production unless a deliberate, reviewed authentication policy specifies otherwise.
 
 ### 4. Running Locally
 GyanSetu is engineered with zero-compilation Vanilla ES6+ and Tailwind CSS. You can run it with any static server:

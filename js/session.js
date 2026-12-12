@@ -3,13 +3,13 @@
  *
  * COMPLETE END-TO-END WORKFLOW:
  * ──────────────────────────────
- * 1. Request: Learner specifies Mentor, Topic, Credits offered (held safely in Escrow).
+ * 1. Request: Learner specifies Mentor, Topic, Credits offered (transferred only after successful completion).
  * 2. Accept:   Mentor accepts the pending request.
  * 3. Sprint:   15-Minute Live Countdown Timer ticks down synchronously for both peers.
  * 4. Study:    Mentor shares YouTube Video Lecture + Study Plan & Notes (streams live to learner).
  * 5. Collab:   Both can jump into the Live Code & Whiteboard room at any time.
  * 6. Verify:   Mentor sends verification quiz or triggers completion.
- * 7. Escrow:   Credits move ONLY when session is marked complete & verified.
+ * 7. Credit transfer: Credits move only after successful completion and verification.
  *
  * Realtime Architecture:
  * - Supabase Broadcast Channels (cross-network)
@@ -22,8 +22,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ── Supabase client ────────────────────────────────────────────────────────
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
+    // ── Shared Supabase client ───────────────────────────────────────────────
+  const sb = window.sbClient;
 
+  if (!sb) {
+    console.error('[GyanSetu] Shared Supabase client is unavailable.');
+    return;
+  }
   // ── Local state ────────────────────────────────────────────────────────────
   let myName          = '';
   let myUserId        = null;
@@ -56,7 +61,6 @@ document.addEventListener('DOMContentLoaded', () => {
       eventId: `${eventName}_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`
     };
 
-    // 1. Supabase Realtime broadcast
     if (channel) {
       try {
         channel.send({ type: 'broadcast', event: eventName, payload: fullPayload });
@@ -174,18 +178,18 @@ document.addEventListener('DOMContentLoaded', () => {
   async function populateMentorOptions() {
     const select = document.getElementById('mentor-name-input');
     const status = document.getElementById('mentor-options-status');
-    if (!select || !window.GyanSetuAuth?.getAllRegisteredUsers) return;
+    if (!select || !window.GyanSetuAuth?.getAuthenticatedMentors) return;
     try {
       const authData = await window.GyanSetuAuth.getCurrentUser();
       if (authData?.user) myUserId = authData.user.id;
       if (authData?.profile) myProfile = authData.profile;
-      const users = await window.GyanSetuAuth.getAllRegisteredUsers();
-      const mentors = users
-        .filter(user => user && user.id && user.id !== myUserId)
+            const mentors = (await window.GyanSetuAuth.getAuthenticatedMentors())
         .filter(user => user.availability !== 'offline' && user.availability !== 'busy')
-        .sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
+        .sort((a, b) =>
+          String(a.full_name || '').localeCompare(String(b.full_name || ''))
+        );
 
-      select.innerHTML = '<option value="">Select a mentor</option>';
+       select.innerHTML = '<option value="">Select a mentor</option>';
       mentors.forEach(user => {
         const option = document.createElement('option');
         option.value = user.id;
@@ -225,19 +229,33 @@ document.addEventListener('DOMContentLoaded', () => {
       myRole = btn.dataset.role;
     });
   });
+document.getElementById('identity-btn').addEventListener('click', async () => {
+  const errEl = document.getElementById('identity-error');
+  const authData = await window.GyanSetuAuth?.getCurrentUser();
 
-  document.getElementById('identity-btn').addEventListener('click', async () => {
-    myName = document.getElementById('input-name').value.trim();
-    if (!myName) {
-      document.getElementById('identity-error').classList.remove('hidden');
-      return;
-    }
-    document.getElementById('identity-error').classList.add('hidden');
-    await ensureCreditAccount();
-    await refreshCreditDisplay();
-    await populateMentorOptions();
-    enterApp();
-  });
+  if (!authData?.user || !authData?.profile) {
+    errEl.textContent = 'Please sign in with your registered account before continuing.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  myUserId = authData.user.id;
+  myProfile = authData.profile;
+  myName = authData.profile.full_name || authData.user.email?.split('@')[0] || '';
+
+  if (!myName) {
+    errEl.textContent = 'Your account profile has no display name. Please update your profile.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  document.getElementById('input-name').value = myName;
+  errEl.classList.add('hidden');
+
+  await refreshCreditDisplay();
+  await populateMentorOptions();
+  enterApp();
+});
 
   // ── Quick Topic & Credit Chips (Step 1) ────────────────────────────────────
   document.querySelectorAll('.quick-topic-chip').forEach(chip => {
@@ -260,36 +278,45 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // ── Credit account bootstrap ───────────────────────────────────────────────
-  async function ensureCreditAccount() {
-    try {
-      const { error } = await sb.from('credits').upsert(
-        { username: myName, balance: 100 },
-        { onConflict: 'username', ignoreDuplicates: true }
-      );
-      if (error) console.warn('ensureCreditAccount:', error.message);
-    } catch (e) {}
+async function refreshCreditDisplay() {
+  if (!creditDisplay || !myUserId) {
+    if (creditDisplay) creditDisplay.textContent = '—';
+    return;
   }
 
-  async function refreshCreditDisplay() {
+  try {
+    const { data, error } = await sb
+      .from('profiles')
+      .select('credits')
+      .eq('id', myUserId)
+      .single();
+
+    if (error || !data) {
+      console.error('[GyanSetu] Could not refresh credit balance:', error);
+      creditDisplay.textContent = '—';
+      return;
+    }
+
+    myProfile = { ...myProfile, credits: data.credits };
+    creditDisplay.textContent = data.credits;
+
     try {
       const raw = localStorage.getItem('gyansetu_active_profile');
       if (raw) {
-        const p = JSON.parse(raw);
-        if (p && p.credits !== undefined) {
-          creditDisplay.textContent = p.credits;
-          return;
+        const profile = JSON.parse(raw);
+        if (profile.id === myUserId) {
+          profile.credits = data.credits;
+          localStorage.setItem('gyansetu_active_profile', JSON.stringify(profile));
         }
       }
-    } catch (e) {}
-
-    try {
-      const { data } = await sb.from('credits').select('balance').eq('username', myName).maybeSingle();
-      creditDisplay.textContent = data ? data.balance : '100';
-    } catch (e) {
-      creditDisplay.textContent = '100';
+    } catch (cacheError) {
+      console.warn('[GyanSetu] Could not update cached credit balance:', cacheError);
     }
+  } catch (e) {
+    console.error('[GyanSetu] Credit balance refresh failed:', e);
+    creditDisplay.textContent = '—';
   }
+}
 
   window.addEventListener('gyansetu:credits-updated', (e) => {
     if (creditDisplay && e.detail?.newBalance !== undefined) {
@@ -382,7 +409,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function onTimerComplete() {
-    showToast('⏰ 15-Minute Live Session completed! Ready to verify & release escrow credits.');
+    showToast('⏰ Session timer complete! Complete verification before credit transfer.');
     const lBadge = document.getElementById('learner-timer-badge');
     if (lBadge) {
       lBadge.innerHTML = '<i data-lucide="check-circle" class="h-3.5 w-3.5 text-[#B9F044]"></i> 15 Mins Sprint Completed';
@@ -496,9 +523,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Persist in DB if session is active
       if (activeSessionId) {
-        await sb.from('sessions').update({
-          note: notes || `YouTube Resource: ${embedUrl}`
-        }).eq('id', activeSessionId);
+        const { error } = await sb.rpc('update_session_note', {
+          p_session_id: activeSessionId,
+          p_note: notes || `YouTube Resource: ${embedUrl}`
+        });
+
+        if (error) {
+          console.error(error);
+          showToast('Could not save session resources.');
+          return;
+        }
       }
 
       // Broadcast to learner
@@ -653,26 +687,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     errEl.classList.add('hidden');
 
-    // Check learner has enough credits
-    const { data: creditRow } = await sb.from('credits').select('balance').eq('username', myName).maybeSingle();
-    if (!creditRow || creditRow.balance < credits) {
-      errEl.textContent = `Not enough credits. You have ${creditRow?.balance ?? 0}. Starter balance is 100 credits.`;
+    // Verify authenticated learner and check current credit balance
+    if (!myUserId) {
+      errEl.textContent = 'Please sign in before requesting a session.';
       errEl.classList.remove('hidden');
       return;
     }
 
-    // Insert session row into DB
+    const { data: creditRow, error: creditError } = await sb
+      .from('profiles')
+      .select('credits')
+      .eq('id', myUserId)
+      .single();
+
+    if (creditError || !creditRow || creditRow.credits < credits) {
+      errEl.textContent = `Not enough credits. Available: ${creditRow?.credits ?? 0}.`;
+      errEl.classList.remove('hidden');
+      return;
+    }
+
+    // Insert session request
     const { data: sess, error } = await sb.from('sessions').insert({
-      learner_id: myUserId || null,
+      learner_id: myUserId,
       mentor_id: mentorId,
-      learner_name : myName,
-      mentor_name  : mentorName,
       topic,
       credits_offered: credits,
       note,
-      status: 'pending',
     }).select().single();
-
     if (error) {
       errEl.textContent = 'Could not create session. Try again.';
       errEl.classList.remove('hidden');
@@ -695,77 +736,84 @@ document.addEventListener('DOMContentLoaded', () => {
       learner_name: myName
     });
 
-    const notification = await sb.from('peer_notifications').insert({
-      recipient_id: mentorId,
-      sender_id: myUserId || '',
-      type: 'session_request',
-      icon: '📅',
-      title: 'New session request',
-      description: `${myName} requested a 15-minute session about ${topic}.`,
-      action_label: 'Review request',
-      action_url: `session.html?role=mentor&session=${encodeURIComponent(sessionId)}`,
-      is_read: false
-    });
-    if (notification.error) {
-      console.warn('Mentor notification could not be saved:', notification.error.message);
-    }
   });
 
   // Cancel request
   document.getElementById('cancel-request-btn').addEventListener('click', async () => {
     if (!sessionId) return;
-    await sb.from('sessions').update({ status: 'cancelled' }).eq('id', sessionId);
+    const { error } = await sb.rpc('cancel_session_request', {
+      p_session_id: sessionId
+    });
+    if (error) {
+      console.error(error);
+      showToast('Could not cancel the session request.');
+      return;
+    }
     sessionId   = null;
     sessionData = null;
     if (channel) { sb.removeChannel(channel); channel = null; }
     showStep('step-book');
   });
 
-  // Submit quiz answers (Learner)
-  document.getElementById('submit-quiz-btn').addEventListener('click', async () => {
-    if (!quizData) return;
-    const questions = quizData.questions;
-    let correct = 0;
-    const total = questions.length;
+    // Submit quiz answers (Learner) - Server-verified
+    document.getElementById('submit-quiz-btn').addEventListener('click', async () => {
+      if (!quizData || !sessionId) return;
 
-    questions.forEach((q, i) => {
-      const selected = document.querySelector(`input[name="q${i}"]:checked`);
-      if (selected && parseInt(selected.value, 10) === q.correct) correct++;
-    });
+      const questions = quizData.questions;
+      const answers = [];
+      const resultEl = document.getElementById('quiz-result-msg');
 
-    const passed = (correct === total) || (total > 0 && correct >= Math.ceil(total * 0.5));
-    const resultEl = document.getElementById('quiz-result-msg');
+      for (let i = 0; i < questions.length; i++) {
+        const selected = document.querySelector(`input[name="q${i}"]:checked`);
 
-    if (passed) {
-      resultEl.textContent = `✅ ${correct}/${total} correct — Quiz Passed!`;
-      resultEl.className = 'mt-3 text-center text-sm font-bold rounded-xl py-2 bg-green-100 text-green-700';
-      resultEl.classList.remove('hidden');
-      document.getElementById('submit-quiz-btn').disabled = true;
+        if (!selected) {
+          showToast('Please answer all questions first.');
+          return;
+        }
 
-      // Broadcast result to mentor
-      emitSessionEvent('quiz-result', { passed: true, correct, total });
-
-      const { error: awaitingError } = await sb.from('sessions').update({
-        quiz_passed: true,
-        status: 'awaiting_completion'
-      }).eq('id', sessionId);
-
-      if (awaitingError) {
-        resultEl.textContent = 'Quiz passed, updating session status...';
+        answers.push(parseInt(selected.value, 10));
       }
 
-      document.getElementById('done-msg').textContent =
-        `Your mentor is finalizing completion. Your ${sessionData.credits_offered} credits remain safely in escrow until confirmed.`;
-      setTimeout(() => showStep('step-done'), 1200);
+      const submitButton = document.getElementById('submit-quiz-btn');
+      submitButton.disabled = true;
+      submitButton.textContent = 'Checking answers...';
 
-    } else {
-      resultEl.textContent = `❌ ${correct}/${total} correct — Please review and retry.`;
-      resultEl.className = 'mt-3 text-center text-sm font-bold rounded-xl py-2 bg-red-50 text-red-600';
+      const { data, error } = await sb.rpc('submit_session_quiz', {
+        p_session_id: sessionId,
+        p_answers: answers
+      });
+
+      if (error) {
+        submitButton.disabled = false;
+        submitButton.textContent = 'Submit Quiz';
+        showToast('Could not submit quiz: ' + error.message);
+        return;
+      }
+
+      const { correct, total, passed } = data;
+
+      resultEl.textContent = passed
+        ? `✅ ${correct}/${total} correct — Quiz Passed!`
+        : `❌ ${correct}/${total} correct — Please review and retry.`;
+
+      resultEl.className = passed
+        ? 'mt-3 text-center text-sm font-bold rounded-xl py-2 bg-green-100 text-green-700'
+        : 'mt-3 text-center text-sm font-bold rounded-xl py-2 bg-red-50 text-red-600';
+
       resultEl.classList.remove('hidden');
-      emitSessionEvent('quiz-result', { passed: false, correct, total });
-    }
-  });
 
+      emitSessionEvent('quiz-result', { passed, correct, total });
+
+      if (passed) {
+document.getElementById('done-msg').textContent =
+  `Your mentor is finalizing the session. Your ${sessionData.credits_offered} credits will be transferred when the session is completed.`;
+
+setTimeout(() => showStep('step-done'), 1200);
+      } else {
+        submitButton.disabled = false;
+        submitButton.textContent = 'Submit Quiz';
+      }
+    });
   // ── Remote Event Handlers (Learner side) ──────────────────────────────────
   function onSessionAcceptedRemote(payload) {
     sessionData = { ...sessionData, ...payload };
@@ -793,18 +841,30 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast('📝 Your mentor has sent the verification quiz!');
   }
 
-  function onSessionCompleteRemote(payload) {
-    sessionData = { ...sessionData, status: 'complete', credits_released: true };
+    function onSessionCompleteRemote(payload) {
+    if (!payload || payload.credits_released !== true) {
+      console.warn('Session completion was not confirmed:', payload);
+      return;
+    }
+
+    sessionData = {
+      ...sessionData,
+      status: 'complete',
+      credits_released: true
+    };
+
     refreshCreditDisplay();
+
     document.getElementById('done-msg').textContent =
-      `${sessionData.credits_offered || 15} credits transferred to ${sessionData.mentor_name || 'mentor'}. 15-min session concluded successfully!`;
+      `${payload.credits_offered || sessionData.credits_offered || 15} credits transferred to ${sessionData.mentor_name || 'mentor'}. 15-min session concluded successfully!`;
+
     showStep('step-done');
-    showToast('🎉 Session completed! Escrow credits released.');
+    showToast('🎉 Session completed! Credits transferred to mentor.');
   }
 
   function onStudentSatisfactionRemote(payload) {
     if (payload.satisfaction === 'yes') {
-      showToast('Learner verified satisfaction! Escrow finalized.');
+      showToast('Learner satisfaction response recorded.');
     }
   }
 
@@ -871,17 +931,16 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function fetchPendingRequests() {
+    if (!myUserId) return;
+
     let requestQuery = sb
       .from('sessions')
       .select('*')
+      .eq('mentor_id', myUserId)
       .eq('status', 'pending')
       .order('created_at', { ascending: false });
-    if (myUserId) {
-      requestQuery = requestQuery.or(`mentor_id.eq.${myUserId},mentor_name.eq.${myName}`);
-    } else {
-      requestQuery = requestQuery.or(`mentor_name.eq.${myName},mentor_name.ilike.%${myName}%`);
-    }
-    if (qSession) requestQuery = requestQuery.eq('id', qSession);
+
+    if (qSession) requestQuery = requestQuery.eq("id", qSession);
     const { data, error } = await requestQuery
 
     if (error) { console.warn('fetchPendingRequests:', error.message); return; }
@@ -910,7 +969,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ${sess.note ? `<p class="text-[11px] text-slate-400 mt-1 italic">"${escHtml(sess.note)}"</p>` : ''}
           </div>
           <span class="shrink-0 rounded-full bg-[#B9F044]/20 border border-[#B9F044]/40 px-2.5 py-1 text-[11px] font-extrabold text-[#2F6F11]">
-            🔒 ${sess.credits_offered} in Escrow
+            🪙 ${sess.credits_offered} credits on completion
           </span>
         </div>
         <div class="mt-3.5 flex gap-2">
@@ -932,28 +991,35 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  async function acceptSession(sid) {
+    async function acceptSession(sid) {
     if (mentorPollTimer) clearInterval(mentorPollTimer);
-    const { data: sess, error } = await sb
-      .from('sessions')
-      .update({ status: 'active' })
-      .eq('id', sid)
-      .select()
-      .single();
 
-    if (error) { console.error(error); return; }
+    const { data: sess, error } = await sb.rpc('accept_session_request', {
+      p_session_id: sid
+    });
+
+    if (error) {
+      console.error(error);
+      showToast('Could not accept the session request.');
+      return;
+    }
 
     activeSessionId = sid;
-    sessionData     = sess;
+    sessionData = sess;
 
-    // Connect real-time channel
-    const ch = sb.channel(`session-${sid}`, { config: { broadcast: { self: false } } });
+    const ch = sb.channel(`session-${sid}`, {
+      config: { broadcast: { self: false } }
+    });
+
+    ch.on('broadcast', { event: 'quiz-result' }, ({ payload }) => {
+      onQuizResultRemote(payload);
+    });
+
     ch.subscribe(async status => {
       if (status === 'SUBSCRIBED') {
         channel = ch;
         setupMentorActivePanel(sess);
 
-        // Notify learner across channels
         emitSessionEvent('session-accepted', {
           id: sid,
           mentor_name: myName,
@@ -962,19 +1028,22 @@ document.addEventListener('DOMContentLoaded', () => {
           credits_offered: sess.credits_offered
         });
 
-        // Start 15-minute countdown clock
         startSessionTimer(DEFAULT_DURATION, true);
       }
-    });
-
-    // Setup listener on mentor channel
-    ch.on('broadcast', { event: 'quiz-result' }, ({ payload }) => {
-      onQuizResultRemote(payload);
     });
   }
 
   async function declineSession(sid) {
-    await sb.from('sessions').update({ status: 'declined' }).eq('id', sid);
+    const { error } = await sb.rpc('decline_session_request', {
+      p_session_id: sid
+    });
+
+    if (error) {
+      console.error(error);
+      showToast('Could not decline session request.');
+      return;
+    }
+
     document.querySelectorAll(`.decline-btn[data-id="${sid}"]`)
       .forEach(btn => btn.closest('.request-card')?.remove());
   }
@@ -1006,7 +1075,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // ── Quiz builder (Mentor) ─────────────────────────────────────────────────
+  // Quiz builder (Mentor)
   let questionCount = 0;
   const MAX_QUESTIONS = 3;
 
@@ -1062,189 +1131,94 @@ document.addEventListener('DOMContentLoaded', () => {
     let valid = true;
 
     document.querySelectorAll('.quiz-question-block').forEach((block) => {
-      const qText   = block.querySelector('.q-text').value.trim();
+      const qText = block.querySelector('.q-text').value.trim();
       const options = [...block.querySelectorAll('.opt-text')].map(o => o.value.trim());
-      const correct = parseInt(block.querySelector(`input[name="correct-${block.dataset.qidx}"]:checked`)?.value ?? 0, 10);
+      const correct = parseInt(
+        block.querySelector(`input[name="correct-${block.dataset.qidx}"]:checked`)?.value ?? 0,
+        10
+      );
 
-      if (!qText || options.some(o => !o)) { valid = false; return; }
+      if (!qText || options.length !== 4 || options.some(o => !o)) {
+        valid = false;
+        return;
+      }
+
       questions.push({ question: qText, options, correct });
     });
 
-    if (!valid || questions.length === 0) {
-      showToast('Fill in all question texts and options first.');
+    if (!valid || questions.length === 0 || questions.length > MAX_QUESTIONS || !activeSessionId) {
+      showToast('Check the questions and options before sending.');
       return;
     }
 
-    // Broadcast quiz across channels
-    emitSessionEvent('quiz-sent', { questions });
+    const button = document.getElementById('send-quiz-btn');
+    button.disabled = true;
 
-    // Save quiz in DB
-    if (activeSessionId) {
-      await sb.from('sessions').update({ quiz: questions }).eq('id', activeSessionId);
+    const { error } = await sb.rpc('save_session_quiz', {
+      p_session_id: activeSessionId,
+      p_questions: questions.map(({ question, options }) => ({ question, options })),
+      p_answers: questions.map(q => q.correct)
+    });
+
+    if (error) {
+      button.disabled = false;
+      showToast('Could not save quiz: ' + error.message);
+      return;
     }
 
-    document.getElementById('send-quiz-btn').disabled = true;
+    const publicQuestions = questions.map(({ question, options }) => ({
+      question,
+      options
+    }));
+
+    emitSessionEvent('quiz-sent', { questions: publicQuestions });
     document.getElementById('quiz-sent-msg').classList.remove('hidden');
     showToast('Quiz sent to learner! Waiting for submission...');
   });
 
-  // ── Session Completion & Escrow Credit Release ───────────────────────────
-  document.getElementById('complete-session-btn').addEventListener('click', async () => {
-    if (!activeSessionId || !sessionData) return;
-    const button = document.getElementById('complete-session-btn');
-    button.disabled = true;
-    button.innerHTML = '<i data-lucide="loader-2" class="h-4 w-4 animate-spin"></i> Releasing Escrow Credits...';
+  // Secure server-side session completion and credit release
+    document.getElementById('complete-session-btn').addEventListener('click', async () => {
+      if (!activeSessionId || !sessionData) return;
 
-    // 1. Move credits in Escrow
-    const { error: transferErr } = await transferCredits(
-      sessionData.learner_name,
-      sessionData.mentor_name,
-      sessionData.credits_offered,
-      activeSessionId
-    );
+      const button = document.getElementById('complete-session-btn');
+      button.disabled = true;
+      button.textContent = 'Releasing Credits...';
 
-    if (transferErr) {
-      button.disabled = false;
-      button.textContent = 'Mark Session Complete & Release Credits';
-      showToast(`Credit transfer error: ${transferErr.message || 'Please retry.'}`);
-      return;
-    }
-
-    // 2. Mark session complete in database
-    await sb.from('sessions')
-      .update({
-        status: 'complete',
-        completed_at: new Date().toISOString(),
-        credits_released: true
-      })
-      .eq('id', activeSessionId);
-
-    await refreshCreditDisplay();
-
-    // 3. Update Mentor UI
-    document.getElementById('mentor-done-msg').textContent =
-      `🎉 Success! ${sessionData.credits_offered} credits successfully received from ${sessionData.learner_name}. Thank you for teaching!`;
-    document.getElementById('mentor-active-panel').classList.add('hidden');
-    document.getElementById('mentor-done-panel').classList.remove('hidden');
-
-    // 4. Broadcast completion to learner
-    emitSessionEvent('session-complete', {
-      sessionId: activeSessionId,
-      credits_released: true,
-      credits_offered: sessionData.credits_offered
-    });
-
-    showToast('✅ Session finalized & credits transferred successfully!');
-  });
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // CREDIT TRANSFER (Strict Escrow: moves credits, logs transaction, syncs profile)
-  // ═══════════════════════════════════════════════════════════════════════════
-  async function transferCredits(from, to, amount, sid) {
-    // Duplicate prevention guard
-    const { data: existingLog } = await sb.from('credit_log')
-      .select('id').eq('session_id', sid).eq('reason', 'session_complete').maybeSingle();
-    if (existingLog) return { error: new Error('Credits already released for this session.') };
-
-    // 1. Fetch learner balance
-    const { data: fromRow, error: fromError } = await sb.from('credits')
-      .select('balance').eq('username', from).single();
-
-    if (fromError || !fromRow || fromRow.balance < amount) {
-      return { error: fromError || new Error(`Learner ${from} has insufficient credits.`) };
-    }
-
-    // 2. Deduct from learner
-    const { error: debitError } = await sb.from('credits')
-      .update({ balance: fromRow.balance - amount })
-      .eq('username', from)
-      .gte('balance', amount);
-    if (debitError) return { error: debitError };
-
-    // 3. Add to mentor
-    const { data: toRow } = await sb.from('credits')
-      .select('balance').eq('username', to).maybeSingle();
-
-    const mentorWrite = toRow
-      ? sb.from('credits').update({ balance: toRow.balance + amount }).eq('username', to)
-      : sb.from('credits').insert({ username: to, balance: amount });
-    const { error: mentorError } = await mentorWrite;
-    if (mentorError) return { error: mentorError };
-
-    // 4. Log in credit_log
-    const { error: transferLogError } = await sb.from('credit_log').insert({
-      session_id: sid,
-      from_user: from,
-      to_user: to,
-      amount,
-      reason: 'session_complete'
-    });
-
-    // 5. Sync to profiles & credit_ledger for the unified dashboard ledger
-    try {
-      // Find learner profile
-      const { data: learnerProf } = await sb.from('profiles')
-        .select('id, credits, total_spent')
-        .or(`full_name.eq.${from},email.ilike.${from}%`)
-        .maybeSingle();
-
-      if (learnerProf) {
-        const learnerNewBal = Math.max(0, (learnerProf.credits || 0) - amount);
-        await sb.from('credit_ledger').insert({
-          user_id: learnerProf.id,
-          amount: -amount,
-          balance_after: learnerNewBal,
-          type: 'SPEND',
-          reason: `15-Min Live Session: ${sessionData?.topic || 'Mentorship'} with ${to}`,
-          reference_type: 'SESSION',
-          reference_id: sid,
-          idempotency_key: `SESSION:SPEND:${sid}:${learnerProf.id}`,
-          status: 'COMPLETED'
-        });
-        await sb.from('profiles').update({
-          credits: learnerNewBal,
-          total_spent: (learnerProf.total_spent || 0) + amount,
-          updated_at: new Date().toISOString()
-        }).eq('id', learnerProf.id);
-
-        window.dispatchEvent(new CustomEvent('gyansetu:credits-updated', { detail: { newBalance: learnerNewBal } }));
+      const { data, error } = await sb.rpc('complete_session_and_release_credits', {
+        p_session_id: activeSessionId
+      });
+      if (error) {
+        button.disabled = false;
+        button.textContent = 'Mark Session Complete & Release Credits';
+        showToast('Credit transfer failed: ' + error.message);
+        return;
       }
-
-      // Find mentor profile
-      const { data: mentorProf } = await sb.from('profiles')
-        .select('id, credits, total_earned, xp')
-        .or(`full_name.eq.${to},email.ilike.${to}%`)
-        .maybeSingle();
-
-      if (mentorProf) {
-        const mentorNewBal = (mentorProf.credits || 0) + amount;
-        await sb.from('credit_ledger').insert({
-          user_id: mentorProf.id,
-          amount: amount,
-          balance_after: mentorNewBal,
-          type: 'EARN',
-          reason: `15-Min Mentorship Reward: ${sessionData?.topic || 'Mentorship'} (${from})`,
-          reference_type: 'SESSION',
-          reference_id: sid,
-          idempotency_key: `SESSION:EARN:${sid}:${mentorProf.id}`,
-          status: 'COMPLETED'
-        });
-        await sb.from('profiles').update({
-          credits: mentorNewBal,
-          total_earned: (mentorProf.total_earned || 0) + amount,
-          xp: (mentorProf.xp || 0) + Math.round(amount * 2),
-          updated_at: new Date().toISOString()
-        }).eq('id', mentorProf.id);
-
-        window.dispatchEvent(new CustomEvent('gyansetu:credits-updated', { detail: { newBalance: mentorNewBal } }));
+      if (!data || data.success !== true) {
+        console.error('Unexpected credit transfer response:', data);
+        button.disabled = false;
+        button.textContent = 'Mark Session Complete & Release Credits';
+        showToast('Credit transfer was not confirmed. Please try again.');
+        return;
       }
-    } catch (e) {
-      console.warn('Syncing credit_ledger from session.js:', e);
-    }
+      await refreshCreditDisplay();
 
-    return { error: transferLogError || null };
-  }
+      document.getElementById('mentor-done-msg').textContent =
+        `🎉 Success! ${sessionData.credits_offered} credits successfully received from ${sessionData.learner_name}. Thank you for teaching!`;
 
+      document.getElementById('mentor-active-panel').classList.add('hidden');
+      document.getElementById('mentor-done-panel').classList.remove('hidden');
+
+      emitSessionEvent('session-complete', {
+        sessionId: activeSessionId,
+        credits_released: true,
+        credits_offered: sessionData.credits_offered
+      });
+
+      showToast('✅ Session finalized & credits transferred successfully!');
+    });
+  // ═══════════════════════════════════════════════════════════════════════════
+  // CREDIT TRANSFER (Verified transfer: moves credits, logs transaction, syncs profile)
+  // ═══════════════════════════════════════════════════════════════════════════
   // ── Student satisfaction verification ─────────────────────────────────────
   const btnSatYes = document.getElementById('btn-satisfaction-yes');
   const btnSatNo  = document.getElementById('btn-satisfaction-no');
@@ -1257,29 +1231,23 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('satisfaction-yes-msg')?.classList.remove('hidden');
 
       if (sessionId) {
-        await sb.from('sessions').update({
-          satisfaction: 'yes',
-          updated_at: new Date().toISOString()
-        }).eq('id', sessionId);
+        const { error } = await sb.rpc('confirm_session_satisfaction', {
+          p_session_id: sessionId
+        });
+
+        if (error) {
+          console.error(error);
+          btnSatYes.disabled = false;
+          btnSatNo.disabled = false;
+          document.getElementById('satisfaction-actions')?.classList.remove('hidden');
+          document.getElementById('satisfaction-yes-msg')?.classList.add('hidden');
+          showToast('Could not record confirmation. Please try again.');
+          return;
+        }
 
         emitSessionEvent('student-satisfaction', { satisfaction: 'yes' });
-
-        // Award +15 RR for successful verified live learning
-        if (typeof window.recordRRTransaction === 'function') {
-          const { data: authData } = await sb.auth.getSession();
-          const uid = authData?.session?.user?.id || (sessionStorage.getItem('gyansetu_demo_mode') === 'true' ? 'demo-user-1' : null);
-          if (uid) {
-            await window.recordRRTransaction(sb, {
-              userId: uid,
-              amount: (typeof RR_CONFIG !== 'undefined') ? RR_CONFIG.REWARDS.SUCCESSFUL_LIVE_LEARNING : 15,
-              reason: 'Successful 15-Min Live Learning Verified',
-              referenceType: 'SESSION',
-              referenceId: sessionId
-            });
-          }
-        }
       }
-      showToast('Thank you! Confirmation recorded (+15 RR awarded).');
+      showToast('Thank you! Your session confirmation has been recorded.');
     });
   }
 
@@ -1291,15 +1259,23 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('satisfaction-no-options')?.classList.remove('hidden');
 
       if (sessionId) {
-        await sb.from('sessions').update({
-          satisfaction: 'no',
-          dispute_status: 'pending_review',
-          updated_at: new Date().toISOString()
-        }).eq('id', sessionId);
+        const { error } = await sb.rpc('report_session_issue', {
+          p_session_id: sessionId
+        });
+
+        if (error) {
+          console.error(error);
+          btnSatYes.disabled = false;
+          btnSatNo.disabled = false;
+          document.getElementById('satisfaction-actions')?.classList.remove('hidden');
+          document.getElementById('satisfaction-no-options')?.classList.add('hidden');
+          showToast('Could not report the issue. Please try again.');
+          return;
+        }
 
         emitSessionEvent('student-satisfaction', { satisfaction: 'no', status: 'pending_review' });
       }
-      showToast('Credits remain protected in escrow. Please pick an action below.');
+      showToast('Your issue has been recorded for review. This does not automatically reverse the credit transfer.');
     });
   }
 
@@ -1310,10 +1286,10 @@ document.addEventListener('DOMContentLoaded', () => {
       el.addEventListener('click', async () => {
         const statusEl = document.getElementById('dispute-status-text');
         if (statusEl) {
-          statusEl.textContent = 'Choice recorded. GyanSetu escrow has protected your credits.';
+          statusEl.textContent = 'Choice recorded. Your completed credit transfer remains unchanged.';
           statusEl.classList.remove('hidden');
         }
-        showToast('Preference recorded. Escrow credits will not be transferred.');
+        showToast('Preference recorded. No additional credit transfer is made by this choice.');
         if (id === 'opt-request-another') {
           setTimeout(() => { location.reload(); }, 1200);
         } else if (id === 'opt-switch-mentor') {

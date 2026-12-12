@@ -36,7 +36,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // ── Supabase client ────────────────────────────────────────────────────────
-  const supabase = window.supabase.createClient(_url, _key);
+  const supabase = window.sbClient;
+
+if (!supabase) {
+  console.error('[GyanSetu] Shared Supabase client is unavailable.');
+  return;
+}
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SHARED STATE

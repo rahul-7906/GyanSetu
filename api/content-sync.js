@@ -39,7 +39,7 @@ function supabaseHeaders() {
     apikey: process.env.SUPABASE_SERVICE_ROLE_KEY,
     Authorization: `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`,
     'Content-Type': 'application/json',
-    Prefer: 'resolution=merge-duplicates,return=minimal'
+    Prefer: 'resolution=ignore-duplicates,return=minimal'
   };
 }
 
@@ -89,9 +89,15 @@ async function youtubeResults(query) {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST' && req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
-  const secret = req.headers.authorization?.replace('Bearer ', '') || req.query.secret;
-  const expectedSecret = process.env.CONTENT_SYNC_SECRET || process.env.CRON_SECRET;
-  if (!expectedSecret || secret !== expectedSecret) {
+  const secret = req.headers.authorization?.startsWith('Bearer ')
+  ? req.headers.authorization.slice(7)
+  : '';
+  const expectedSecrets = [
+  process.env.CONTENT_SYNC_SECRET,
+  process.env.CRON_SECRET
+].filter(Boolean);
+
+if (!secret || !expectedSecrets.includes(secret)) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {

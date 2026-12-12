@@ -32,42 +32,64 @@
   }
 
   function getSupabaseClient() {
-    if (!window.supabase || typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_ANON === 'undefined') return null;
-    if (!SUPABASE_URL || !SUPABASE_ANON || SUPABASE_ANON.includes('*')) return null;
-    try { return window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON); } catch (e) { return null; }
+    return window.sbClient || null;
   }
 
-  function saveRemoteNotification(recipientId, senderId, notif) {
-    var sb = getSupabaseClient();
-    if (!sb || !recipientId) return Promise.resolve({ skipped: true });
-    return sb.from('peer_notifications').insert({
-      recipient_id: recipientId,
-      sender_id: senderId || '',
-      type: notif.type || 'network',
-      icon: notif.icon || '🔔',
-      title: notif.title || 'GyanSetu update',
-      description: notif.desc || '',
-      action_label: notif.actionLabel || '',
-      action_url: notif.actionUrl || '',
-      secondary_action_label: notif.secondaryActionLabel || '',
-      secondary_action_url: notif.secondaryActionUrl || '',
-      is_read: false
-    }).then(function (result) {
-      if (result.error) console.warn('[GyanSetuNetwork] Remote notification sync warning:', result.error.message);
-      return result;
-    }).catch(function (error) {
-      console.warn('[GyanSetuNetwork] Remote notification sync warning:', error);
-      return { error: error };
-    });
+  function isDemoMode() {
+    try {
+      return sessionStorage.getItem('gyansetu_demo_mode') !== null;
+    } catch (e) {
+      return false;
+    }
   }
+
+  /**
+   * Return the authenticated Supabase user and matching database profile.
+   * LocalStorage profiles are never accepted as authentication.
+   */
+  async function getAuthenticatedProfile() {
+    var auth = window.GyanSetuAuth;
+
+    if (!auth || typeof auth.getCurrentUser !== 'function') {
+      return null;
+    }
+
+    try {
+      var current = await auth.getCurrentUser();
+
+      if (
+        !current ||
+        !current.user ||
+        !current.profile ||
+        current.incomplete ||
+        !current.user.id ||
+        current.user.id !== current.profile.id
+      ) {
+        return null;
+      }
+
+      var sb = getSupabaseClient();
+      if (!sb) return null;
+
+      return {
+        user: current.user,
+        profile: current.profile,
+        sb: sb
+      };
+    } catch (error) {
+      console.warn('[GyanSetuNetwork] Authentication check failed:', error);
+      return null;
+    }
+  }
+
 
   function resolveRegisteredPeer(peerName, peerId) {
     var sb = getSupabaseClient();
     var name = String(peerName || '').trim();
     if (!sb || !name) return Promise.resolve(null);
     var query = peerId
-      ? sb.from('profiles').select('id, full_name, email').eq('id', peerId).limit(1)
-      : sb.from('profiles').select('id, full_name, email').ilike('full_name', name).limit(1);
+      ? sb.from('public_profiles').select('id, full_name').eq('id', peerId).limit(1)
+      : sb.from('public_profiles').select('id, full_name').ilike('full_name', name).limit(1);
     return query
       .then(function (result) {
         if (result.error) {
@@ -82,21 +104,6 @@
       });
   }
 
-  function saveRemoteConnection(userId, peerId, peerName, status, requestedBy) {
-    var sb = getSupabaseClient();
-    if (!sb || !userId || !peerId) return;
-    sb.from('peer_connections').upsert({
-      user_id: userId,
-      peer_id: peerId,
-      peer_name: peerName || '',
-      status: status || 'pending',
-      requested_by: requestedBy || ''
-    }, { onConflict: 'user_id,peer_id' }).then(function (result) {
-      if (result.error) console.warn('[GyanSetuNetwork] Remote connection sync warning:', result.error.message);
-    }).catch(function (error) {
-      console.warn('[GyanSetuNetwork] Remote connection sync warning:', error);
-    });
-  }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 1. PEER CONNECTIONS & EXTENSIONS SYSTEM (GyanSetuNetwork)
@@ -152,139 +159,278 @@
     /**
      * Toggle connection state with a peer
      */
-    toggleConnect: function (peer) {
-      if (!peer || (!peer.id && !peer.name)) return { connected: false };
-      var conns = this.getConnections();
-      var peerId = peer.id || ('peer_' + (peer.name || '').replace(/[^a-zA-Z0-9]/g, '_').toLowerCase());
+    toggleConnect: async function (peer) {
+      if (!peer || (!peer.id && !peer.name)) {
+        return { connected: false, error: 'Invalid peer' };
+      }
+
       var peerName = peer.name || peer.full_name || 'Campus Student';
+      var conns = this.getConnections();
       var idx = conns.findIndex(function (c) {
-        return c.id === peerId || (c.name && c.name.toLowerCase() === peerName.toLowerCase());
+        return c.id === peer.id ||
+          (c.name && c.name.toLowerCase() === peerName.toLowerCase());
       });
 
-      var isNowConnected = false;
-      if (idx >= 0) {
-        if (conns[idx].status === 'pending') {
-          this.showToast('Request already sent to ' + peerName + '.');
-          return { connected: false, pending: true, peer: peer };
+      // Demo accounts remain local-only.
+      if (isDemoMode()) {
+        if (idx >= 0) {
+          if (conns[idx].status === 'pending') {
+            this.showToast('Request already sent to ' + peerName + '.');
+            return { connected: false, pending: true, peer: peer };
+          }
+          conns.splice(idx, 1);
+          this.saveConnections(conns);
+          this.showToast('Removed ' + peerName + ' from your network.');
+          return { connected: false, peer: peer };
         }
-        conns.splice(idx, 1);
-        isNowConnected = false;
-        this.showToast('Removed ' + peerName + ' from your network.');
-      } else {
-        var current = getCurrentProfile();
-        var newConn = {
-          id: peerId,
+
+        var demoProfile = getCurrentProfile();
+        if (!demoProfile || !demoProfile.id) {
+          this.showToast('Demo profile could not be verified.');
+          return { connected: false, error: 'Missing demo profile' };
+        }
+
+        conns.unshift({
+          id: peer.id,
           name: peerName,
           dept: peer.dept || peer.department || 'Computer Science',
           college: peer.college || 'Graphic Era Hill University',
-          avatar: peer.avatar || (peerName.charCodeAt(0) % 2 === 0 ? '👨‍💻' : '👩‍💻'),
+          avatar: peer.avatar || '👩‍💻',
           rr: peer.rr || 1000,
           tier: peer.tier || 'Silver',
           status: 'pending',
-          requestedBy: current?.id || '',
+          requestedBy: demoProfile.id,
           activity: peer.activity || 'Ready for peer study',
           connectedAt: new Date().toISOString()
-        };
-        conns.unshift(newConn);
-        this.showToast('🤝 Connection request sent to ' + peerName + '.');
-        if (current?.id) {
-          saveRemoteConnection(current.id, peerId, peerName, 'pending', current.id);
-        }
+        });
+
+        this.saveConnections(conns);
         this.notifyPeer(peer, peerName);
+        this.showToast('🤝 Demo connection request sent to ' + peerName + '.');
+        return { connected: false, pending: true, peer: peer };
       }
 
+      // Registered accounts must have a valid Supabase session.
+      var authContext = await getAuthenticatedProfile();
+      if (!authContext) {
+        this.showToast('Please sign in again to manage peer connections.');
+        return { connected: false, error: 'Authentication required' };
+      }
+
+      var actorId = authContext.user.id;
+      var registeredPeer = await resolveRegisteredPeer(peerName, peer.id);
+
+      if (!registeredPeer || !registeredPeer.id || registeredPeer.id !== peer.id) {
+        this.showToast('Could not verify this registered peer.');
+        return { connected: false, error: 'Peer verification failed' };
+      }
+
+      if (registeredPeer.id === actorId) {
+        this.showToast('You cannot connect with yourself.');
+        return { connected: false, error: 'Cannot connect to self' };
+      }
+
+      // Registered accounts must match cached connections by exact user ID.
+      var registeredIdx = conns.findIndex(function (c) {
+        return c.id === registeredPeer.id;
+      });
+
+      if (registeredIdx >= 0 && conns[registeredIdx].status === 'pending') {
+        this.showToast('A connection request is already pending.');
+        return { connected: false, pending: true, peer: peer };
+      }
+
+      var rpcName = registeredIdx >= 0
+        ? 'remove_peer_connection'
+        : 'send_peer_request';
+
+      var rpcArgs = { p_peer_id: registeredPeer.id };
+
+      var result = await authContext.sb.rpc(rpcName, rpcArgs);
+
+      if (result.error) {
+        console.error('[GyanSetuNetwork] Peer connection RPC failed:', result.error);
+        this.showToast('Could not update the connection. Please try again.');
+        return { connected: false, error: result.error.message };
+      }
+
+      var response = result.data || {};
+
+      // Handle successful RPC responses that indicate an existing relationship.
+      if (response.status === 'already_pending') {
+        this.showToast('A connection request is already pending.');
+        return { connected: false, pending: true, peer: peer };
+      }
+
+      if (response.status === 'already_connected') {
+        this.showToast('You are already connected with this peer.');
+        return { connected: true, peer: peer };
+      }
+
+      if (!response.success) {
+        if (response.status === 'already_pending') {
+          this.showToast('A connection request is already pending.');
+          return { connected: false, pending: true, peer: peer };
+        }
+        if (response.status === 'incoming_request_exists') {
+          this.showToast('This peer has already sent you a request. Check your notifications.');
+          return { connected: false, incoming: true, peer: peer };
+        }
+        if (response.status === 'already_connected') {
+          this.showToast('You are already connected with this peer.');
+          return { connected: true, peer: peer };
+        }
+        this.showToast(response.message || 'The connection could not be updated.');
+        return { connected: false, error: response.status || 'Request failed' };
+      }
+
+      if (rpcName === 'remove_peer_connection') {
+        this.saveConnections(conns.filter(function (c) {
+          return c.id !== registeredPeer.id;
+        }));
+        this.showToast('Removed ' + peerName + ' from your network.');
+        return { connected: false, peer: peer };
+      }
+
+      conns.unshift({
+        id: registeredPeer.id,
+        name: registeredPeer.full_name || peerName,
+        dept: peer.dept || peer.department || 'Computer Science',
+        college: peer.college || 'Graphic Era Hill University',
+        avatar: peer.avatar || '👩‍💻',
+        rr: peer.rr || 1000,
+        tier: peer.tier || 'Silver',
+        status: 'pending',
+        requestedBy: actorId,
+        activity: peer.activity || 'Ready for peer study',
+        connectedAt: new Date().toISOString()
+      });
+
       this.saveConnections(conns);
-      return { connected: isNowConnected, peer: peer };
+      this.showToast('🤝 Connection request sent to ' + peerName + '.');
+      return { connected: false, pending: true, peer: peer };
     },
 
     notifyPeer: function (peer, peerName) {
+      if (!isDemoMode()) return;
+
       try {
         var current = getCurrentProfile();
+        if (!current || !current.id) return;
+
         var users = JSON.parse(localStorage.getItem('gyansetu_local_accounts') || '{}');
         var target = null;
+
         Object.keys(users).some(function (email) {
           var profile = users[email]?.profile;
-          if (profile && (profile.id === peer.id || profile.full_name === peerName || profile.email === peer.email)) {
+          if (profile && profile.id === peer.id && profile.id !== current.id) {
             target = profile;
             return true;
           }
           return false;
         });
-        if (target && target.id !== current?.id) {
-          var key = notificationKey(target.id);
-          var existing = JSON.parse(localStorage.getItem(key) || '[]');
-          existing.unshift({
-            id: 'notif_connection_' + Date.now(),
-            type: 'network',
-            icon: '🤝',
-            title: 'New Connection Request',
-            desc: `${current?.full_name || 'A campus peer'} wants to connect with you.`,
-            actionLabel: 'Accept',
-            actionUrl: 'javascript:window.GyanSetuNetwork.acceptConnection(' + JSON.stringify(current?.id || '') + ',' + JSON.stringify(peer.id || '') + ')',
-            secondaryActionLabel: 'Decline',
-            secondaryActionUrl: 'javascript:window.GyanSetuNetwork.rejectConnection(' + JSON.stringify(current?.id || '') + ')',
-            time: 'Just now',
-            unread: true
-          });
-          localStorage.setItem(key, JSON.stringify(existing.slice(0, 30)));
-        }
-        saveRemoteNotification(target?.id || peer.id, current?.id, {
+
+        if (!target) return;
+
+        var key = notificationKey(target.id);
+        var existing = JSON.parse(localStorage.getItem(key) || '[]');
+
+        existing.unshift({
+          id: 'notif_connection_' + Date.now(),
           type: 'network',
           icon: '🤝',
           title: 'New Connection Request',
-          desc: `${current?.full_name || 'A campus peer'} wants to connect with you.`,
-          actionLabel: 'Accept',
-          actionUrl: 'javascript:window.GyanSetuNetwork.acceptConnection(' + JSON.stringify(current?.id || '') + ',' + JSON.stringify(peer.id || '') + ')',
-          secondaryActionLabel: 'Decline',
-          secondaryActionUrl: 'javascript:window.GyanSetuNetwork.rejectConnection(' + JSON.stringify(current?.id || '') + ')'
+          desc: (current.full_name || 'A campus peer') + ' wants to connect with you.',
+          actionLabel: 'Open Peer Network',
+          actionUrl: 'peers.html',
+          time: 'Just now',
+          unread: true
         });
-        saveRemoteConnection(target?.id || peer.id, current?.id, current?.full_name || 'Campus peer', 'pending', current?.id);
+
+        localStorage.setItem(key, JSON.stringify(existing.slice(0, 30)));
       } catch (e) {
-        console.warn('[GyanSetuNetwork] Could not notify connected peer:', e);
+        console.warn('[GyanSetuNetwork] Could not create demo notification:', e);
       }
     },
 
-    acceptConnection: function (requesterId, peerId) {
-      var profile = getCurrentProfile();
-      if (!profile?.id || !requesterId) return;
-      var conns = this.getConnections();
-      var existing = conns.find(function (c) { return c.id === requesterId; });
-      if (!existing) {
-        existing = { id: requesterId, name: 'Campus peer', status: 'accepted', connectedAt: new Date().toISOString() };
-        conns.unshift(existing);
-      } else {
-        existing.status = 'accepted';
+    acceptConnection: async function (requesterId) {
+      if (!requesterId) return { success: false };
+
+      if (isDemoMode()) {
+        var demoConnections = this.getConnections();
+        var demoExisting = demoConnections.find(function (c) {
+          return c.id === requesterId;
+        });
+
+        if (!demoExisting) {
+          this.showToast('Connection request not found.');
+          return { success: false };
+        }
+
+        demoExisting.status = 'accepted';
+        this.saveConnections(demoConnections);
+        this.showToast('🤝 Demo connection accepted.');
+        return { success: true, demo: true };
       }
-      this.saveConnections(conns);
-      saveRemoteConnection(profile.id, requesterId, existing.name, 'accepted', requesterId);
-      if (peerId) saveRemoteConnection(requesterId, profile.id, profile.full_name || 'Campus peer', 'accepted', requesterId);
-      saveRemoteNotification(requesterId, profile.id, {
-        type: 'network',
-        icon: '🤝',
-        title: 'Connection Request Accepted',
-        desc: `${profile.full_name || 'A campus peer'} accepted your connection request.`,
-        actionLabel: 'Open Peer Network',
-        actionUrl: 'peers.html'
+
+      var authContext = await getAuthenticatedProfile();
+      if (!authContext) {
+        this.showToast('Please sign in again to respond to requests.');
+        return { success: false, error: 'Authentication required' };
+      }
+
+      var result = await authContext.sb.rpc('respond_peer_request', {
+        p_requester_id: requesterId,
+        p_decision: 'accepted'
       });
+
+      if (result.error || !result.data?.success) {
+        console.error('[GyanSetuNetwork] Accept request failed:', result.error || result.data);
+        this.showToast('Could not accept this request.');
+        return { success: false };
+      }
+
+      await this.syncRemoteConnections();
+      await this.syncRemoteNotifications();
       this.showToast('🤝 Connection accepted.');
-      GyanSetuNotifications.addNotification({
-        type: 'network',
-        icon: '🤝',
-        title: 'Connection Accepted',
-        desc: 'You can now invite this peer to Arena or a Collab Room.',
-        actionLabel: 'Open Peer Network',
-        actionUrl: 'peers.html'
-      });
+
+      return { success: true };
     },
 
-    rejectConnection: function (requesterId) {
-      var profile = getCurrentProfile();
-      if (!profile?.id || !requesterId) return;
-      var conns = this.getConnections().filter(function (c) { return c.id !== requesterId; });
-      this.saveConnections(conns);
-      var sb = getSupabaseClient();
-      if (sb) sb.from('peer_connections').delete().match({ user_id: profile.id, peer_id: requesterId }).then(function () {});
+    rejectConnection: async function (requesterId) {
+      if (!requesterId) return { success: false };
+
+      if (isDemoMode()) {
+        var demoConnections = this.getConnections().filter(function (c) {
+          return c.id !== requesterId;
+        });
+        this.saveConnections(demoConnections);
+        this.showToast('Demo connection request declined.');
+        return { success: true, demo: true };
+      }
+
+      var authContext = await getAuthenticatedProfile();
+      if (!authContext) {
+        this.showToast('Please sign in again to respond to requests.');
+        return { success: false, error: 'Authentication required' };
+      }
+
+      var result = await authContext.sb.rpc('respond_peer_request', {
+        p_requester_id: requesterId,
+        p_decision: 'rejected'
+      });
+
+      if (result.error || !result.data?.success) {
+        console.error('[GyanSetuNetwork] Reject request failed:', result.error || result.data);
+        this.showToast('Could not decline this request.');
+        return { success: false };
+      }
+
+      await this.syncRemoteConnections();
+      await this.syncRemoteNotifications();
       this.showToast('Connection request declined.');
+
+      return { success: true };
     },
 
     announceActivity: function (activity) {
@@ -319,14 +465,6 @@
             unread: true
           });
           localStorage.setItem(key, JSON.stringify(existing.slice(0, 30)));
-          saveRemoteNotification(connection.id, profile.id, {
-            type: 'network',
-            icon: '🟢',
-            title: `${event.name} is active`,
-            desc: `${event.name} ${event.title}.`,
-            actionLabel: 'Open Peer Network',
-            actionUrl: 'peers.html'
-          });
         });
       } catch (e) {
         console.warn('[GyanSetuNetwork] Could not announce activity:', e);
@@ -364,18 +502,7 @@
         actionLabel: 'Open Arena 🏎️',
         actionUrl: link
       });
-      var current = getCurrentProfile();
-      resolveRegisteredPeer(displayName, peerId).then(function (peer) {
-        if (!peer || peer.id === current?.id) return;
-        return saveRemoteNotification(peer.id, current?.id, {
-          type: 'arena_invite',
-          icon: '🏎️',
-          title: 'Arena match invitation',
-          desc: (current?.full_name || 'A campus peer') + ' invited you to join an Arena match.',
-          actionLabel: 'Join Arena',
-          actionUrl: link
-        });
-      });
+
     },
 
     /**
@@ -399,24 +526,21 @@
       } else {
         self.showToast('⚡ Collab room link: ' + link);
       }
-      var current = getCurrentProfile();
-      resolveRegisteredPeer(displayName).then(function (peer) {
-        if (!peer || peer.id === current?.id) return;
-        return saveRemoteNotification(peer.id, current?.id, {
-          type: 'room_invite',
-          icon: '💻',
-          title: 'Study room invitation',
-          desc: (current?.full_name || 'A campus peer') + ' invited you to join a collaborative room.',
-          actionLabel: 'Join Room',
-          actionUrl: link
-        });
-      });
+
     },
 
     showToast: function (msg) {
       var toast = document.createElement('div');
       toast.className = 'fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-2xl bg-[#0B1F17] border border-[#B9F044]/50 px-4 py-3 text-xs font-bold text-white shadow-2xl animate-bounce';
-      toast.innerHTML = '<span class="text-[#B9F044]">●</span> <span>' + msg + '</span>';
+      var dot = document.createElement('span');
+      dot.className = 'text-[#B9F044]';
+      dot.textContent = '●';
+
+      var message = document.createElement('span');
+      message.textContent = String(msg == null ? '' : msg);
+
+      toast.appendChild(dot);
+      toast.appendChild(message);
       document.body.appendChild(toast);
       setTimeout(function () {
         toast.style.transition = 'opacity 0.4s';
@@ -462,8 +586,8 @@
           id: 'notif_system_welcome',
           type: 'credits',
           icon: '🪙',
-          title: 'Account Escrow Verified',
-          desc: 'Your starting credit balance is active in escrow. Connect with campus peers or enter the Speed Race Arena to collaborate.',
+          title: 'Account Credits Active',
+          desc: 'Your starting credit balance is active. Connect with campus peers or enter the Speed Race Arena to collaborate.',
           actionLabel: 'View Dashboard 📊',
           actionUrl: 'dashboard.html',
           time: 'Active',
@@ -520,16 +644,20 @@
     },
 
     syncRemoteNotifications: async function () {
-      var profile = getCurrentProfile();
-      var sb = getSupabaseClient();
-      if (!profile?.id || !sb) return;
+      if (isDemoMode()) return;
+
+      var authContext = await getAuthenticatedProfile();
+      if (!authContext) return;
+
       try {
-        var result = await sb.from('peer_notifications')
+        var result = await authContext.sb.from('peer_notifications')
           .select('id, type, icon, title, description, action_label, action_url, secondary_action_label, secondary_action_url, is_read, created_at')
-          .eq('recipient_id', profile.id)
+          .eq('recipient_id', authContext.user.id)
           .order('created_at', { ascending: false })
           .limit(30);
+
         if (result.error || !Array.isArray(result.data)) return;
+
         var remote = result.data.map(function (item) {
           return {
             id: 'remote_' + item.id,
@@ -545,9 +673,11 @@
             unread: !item.is_read
           };
         });
+
         var local = this.getNotifications().filter(function (item) {
           return !String(item.id || '').startsWith('remote_');
         });
+
         this.saveNotifications(remote.concat(local).slice(0, 30));
         this.renderDropdown();
       } catch (e) {
@@ -556,18 +686,25 @@
     },
 
     syncRemoteConnections: async function () {
-      var profile = getCurrentProfile();
-      var sb = getSupabaseClient();
-      if (!profile?.id || !sb) return;
+      if (isDemoMode()) return;
+
+      var authContext = await getAuthenticatedProfile();
+      if (!authContext) return;
+
       try {
-        var result = await sb.from('peer_connections')
+        var result = await authContext.sb.from('peer_connections')
           .select('peer_id, peer_name, status, requested_by, created_at')
-          .eq('user_id', profile.id)
+          .eq('user_id', authContext.user.id)
           .order('created_at', { ascending: false });
+
         if (result.error || !Array.isArray(result.data)) return;
+
         var current = this.getConnections();
         result.data.forEach(function (item) {
-          var existing = current.find(function (connection) { return connection.id === item.peer_id; });
+          var existing = current.find(function (connection) {
+            return connection.id === item.peer_id;
+          });
+
           if (existing) {
             existing.status = item.status || existing.status || 'accepted';
             existing.requestedBy = item.requested_by || existing.requestedBy || '';
@@ -582,6 +719,7 @@
             });
           }
         });
+
         this.saveConnections(current);
       } catch (e) {
         console.warn('[GyanSetuNetwork] Could not sync remote connections:', e);
@@ -591,7 +729,49 @@
     renderDropdown: function (containerId) {
       var container = document.getElementById(containerId || 'notifications-list-container');
       if (!container) return;
+
       var notifs = this.getNotifications();
+
+      function escapeHtml(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (char) {
+          return {
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+          }[char];
+        });
+      }
+
+      function safeNotificationUrl(value) {
+        if (typeof value !== 'string' || !value.trim()) return '';
+
+        var raw = value.trim();
+        if (/[\u0000-\u001F\\]/.test(raw) || raw.indexOf('//') === 0) return '';
+
+        try {
+          var parsed = new URL(raw, window.location.href);
+          var allowedPages = [
+            '/peers.html',
+            '/dashboard.html',
+            '/arena.html',
+            '/room.html'
+          ];
+
+          if (
+            parsed.origin !== window.location.origin ||
+            (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+            allowedPages.indexOf(parsed.pathname) === -1
+          ) {
+            return '';
+          }
+
+          return parsed.pathname + parsed.search + parsed.hash;
+        } catch (error) {
+          return '';
+        }
+      }
 
       if (notifs.length === 0) {
         container.innerHTML = '<div class="p-6 text-center text-xs text-slate-400">' +
@@ -607,25 +787,26 @@
         var bgClass = n.unread ? 'bg-[#F4FBEA]/60 border-[#B9F044]/40' : 'bg-white border-slate-100';
 
         var actionHtml = '';
-        if (n.actionLabel && n.actionUrl) {
-          if (n.actionUrl.startsWith('javascript:')) {
-            actionHtml = '<button onclick="' + n.actionUrl.replace('javascript:', '') + '" class="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#0B1F17] px-2.5 py-1 text-[10px] font-extrabold text-[#B9F044] hover:bg-[#064E3B] transition">' + n.actionLabel + '</button>';
-          } else {
-            actionHtml = '<a href="' + n.actionUrl + '" class="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#0B1F17] px-2.5 py-1 text-[10px] font-extrabold text-[#B9F044] hover:bg-[#064E3B] transition">' + n.actionLabel + '</a>';
-          }
+        var actionUrl = safeNotificationUrl(n.actionUrl);
+        if (n.actionLabel && actionUrl) {
+          actionHtml = '<a href="' + escapeHtml(actionUrl) + '" class="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#0B1F17] px-2.5 py-1 text-[10px] font-extrabold text-[#B9F044] hover:bg-[#064E3B] transition">' +
+            escapeHtml(n.actionLabel) + '</a>';
         }
-        if (n.secondaryActionLabel && n.secondaryActionUrl) {
-          actionHtml += '<button onclick="' + n.secondaryActionUrl.replace('javascript:', '') + '" class="mt-2 ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-[10px] font-extrabold text-slate-600 hover:bg-slate-50 transition">' + n.secondaryActionLabel + '</button>';
+
+        var secondaryUrl = safeNotificationUrl(n.secondaryActionUrl);
+        if (n.secondaryActionLabel && secondaryUrl) {
+          actionHtml += '<a href="' + escapeHtml(secondaryUrl) + '" class="mt-2 ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-[10px] font-extrabold text-slate-600 hover:bg-slate-50 transition">' +
+            escapeHtml(n.secondaryActionLabel) + '</a>';
         }
 
         return '<div class="p-3 border-b border-slate-100 flex items-start gap-3 transition hover:bg-slate-50 ' + bgClass + '">' +
-          '<div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-sm">' + (n.icon || '🔔') + '</div>' +
+          '<div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-sm">' + escapeHtml(n.icon || '🔔') + '</div>' +
           '<div class="flex-1 min-w-0">' +
             '<div class="flex items-center justify-between gap-1">' +
-              '<p class="text-xs font-bold text-[#0B1F17] truncate">' + n.title + '</p>' +
-              '<span class="text-[9px] font-mono text-slate-400 shrink-0">' + n.time + '</span>' +
+              '<p class="text-xs font-bold text-[#0B1F17] truncate">' + escapeHtml(n.title) + '</p>' +
+              '<span class="text-[9px] font-mono text-slate-400 shrink-0">' + escapeHtml(n.time) + '</span>' +
             '</div>' +
-            '<p class="text-[11px] text-slate-600 mt-0.5 leading-snug">' + n.desc + '</p>' +
+            '<p class="text-[11px] text-slate-600 mt-0.5 leading-snug">' + escapeHtml(n.desc) + '</p>' +
             actionHtml +
           '</div>' +
           unreadDot +
@@ -647,7 +828,7 @@
       { type: 'arena', category: 'Speed Race Arena', title: 'JavaScript & Web Async Duel', subtitle: 'Event loop, Promises, closures & DOM optimizations', url: 'arena.html?topic=lang-javascript', icon: '🌐', priority: 88 },
       { type: 'arena', category: 'Speed Race Arena', title: 'Aptitude, Math & Logic Race', subtitle: 'Discrete math, quantitative reasoning & speed math', url: 'arena.html?topic=aptitude', icon: '🧩', priority: 85 },
       { type: 'room', category: 'Live Collab Rooms', title: 'Collaborative Code & Whiteboard Room', subtitle: 'Real-time multi-peer editor with WebRTC low-latency audio', url: 'room.html', icon: '💻', priority: 85 },
-      { type: 'session', category: 'Peer Micro-Sessions', title: 'Book 15-Minute Peer Doubt Slot', subtitle: 'Escrow protected 1-on-1 rapid concept clearing', url: 'session.html', icon: '📅', priority: 80 },
+      { type: 'session', category: 'Peer Micro-Sessions', title: 'Book 15-Minute Peer Doubt Slot', subtitle: '1-on-1 rapid concept clearing with credit transfer after completion', url: 'session.html', icon: '📅', priority: 80 },
       { type: 'note', category: 'Study Vault', title: 'DSA Complete Sheet & Cheat Codes', subtitle: '450 standard interview problems with optimal logic', url: 'dashboard.html#vault', icon: '📄', priority: 70 },
       { type: 'note', category: 'Study Vault', title: 'Operating Systems Quick Revision Notes', subtitle: 'CPU scheduling algorithms, deadlock & paging summaries', url: 'dashboard.html#vault', icon: '📑', priority: 70 },
       { type: 'ranking', category: 'Leaderboard', title: 'Campus Department Leaderboard', subtitle: 'View global, state, and college rank tiers & RR ledgers', url: 'ranking.html', icon: '🏆', priority: 75 }
@@ -749,82 +930,186 @@
      */
     renderDropdown: function (results, query, dropdownEl) {
       if (!dropdownEl) return;
+
+      dropdownEl.replaceChildren();
+
       if (!query || results.length === 0) {
         if (!query) {
           dropdownEl.classList.add('hidden');
         } else {
-          dropdownEl.innerHTML = '<div class="p-5 text-center text-xs text-slate-400">No direct matches for "<strong>' + escapeHtml(query) + '</strong>". Try searching for <em>DSA</em>, <em>Python</em>, or a peer name.</div>';
+          var empty = document.createElement('div');
+          empty.className = 'p-5 text-center text-xs text-slate-400';
+          empty.textContent = 'No direct matches for "' + query + '". Try searching for DSA, Python, or a peer name.';
+          dropdownEl.appendChild(empty);
           dropdownEl.classList.remove('hidden');
         }
         return;
       }
 
-      function highlight(text, q) {
-        if (!text || !q) return text || '';
-        var idx = text.toLowerCase().indexOf(q.toLowerCase());
-        if (idx === -1) return escapeHtml(text);
-        return escapeHtml(text.substring(0, idx)) +
-          '<mark class="bg-[#B9F044]/40 text-[#0B1F17] rounded px-0.5 font-bold">' +
-          escapeHtml(text.substring(idx, idx + q.length)) +
-          '</mark>' +
-          escapeHtml(text.substring(idx + q.length));
+      function addHighlightedText(parent, value, searchTerm) {
+        var text = String(value == null ? '' : value);
+        var term = String(searchTerm || '');
+        var index = text.toLowerCase().indexOf(term.toLowerCase());
+
+        if (!term || index === -1) {
+          parent.textContent = text;
+          return;
+        }
+
+        parent.appendChild(document.createTextNode(text.substring(0, index)));
+
+        var mark = document.createElement('mark');
+        mark.className = 'bg-[#B9F044]/40 text-[#0B1F17] rounded px-0.5 font-bold';
+        mark.textContent = text.substring(index, index + term.length);
+        parent.appendChild(mark);
+
+        parent.appendChild(document.createTextNode(text.substring(index + term.length)));
       }
 
-      function escapeHtml(str) {
-        return String(str || '').replace(/[&<>"']/g, function (m) {
-          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
-        });
+      function getSafeSearchUrl(value) {
+        if (typeof value !== 'string' || !value.trim()) return '';
+
+        try {
+          var parsed = new URL(value, window.location.href);
+
+          if (
+            parsed.origin !== window.location.origin ||
+            (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+          ) {
+            return '';
+          }
+
+          return parsed.href;
+        } catch (error) {
+          return '';
+        }
       }
 
-      var html = '<div class="p-2">';
-      html += '<div class="px-2 pb-1.5 pt-1 text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center justify-between">';
-      html += '<span>Top Verified Results (' + results.length + ')</span>';
-      html += '<span class="text-[9px] text-[#2F6F11] font-bold">Priority Matched</span>';
-      html += '</div>';
+      var wrapper = document.createElement('div');
+      wrapper.className = 'p-2';
+
+      var header = document.createElement('div');
+      header.className = 'px-2 pb-1.5 pt-1 text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center justify-between';
+
+      var count = document.createElement('span');
+      count.textContent = 'Top Verified Results (' + results.length + ')';
+
+      var priority = document.createElement('span');
+      priority.className = 'text-[9px] text-[#2F6F11] font-bold';
+      priority.textContent = 'Priority Matched';
+
+      header.appendChild(count);
+      header.appendChild(priority);
+      wrapper.appendChild(header);
 
       results.forEach(function (res) {
         if (res.type === 'peer') {
-          var connBtnText = res.isConnected ? '✓ Connected' : '+ Connect';
-          var connBtnClass = res.isConnected
+          var card = document.createElement('div');
+          card.className = 'rounded-xl p-2.5 hover:bg-slate-50 transition border border-transparent hover:border-slate-100 flex items-center justify-between gap-3 mb-1';
+
+          var details = document.createElement('div');
+          details.className = 'flex items-center gap-2.5 min-w-0';
+
+          var avatar = document.createElement('span');
+          avatar.className = 'text-2xl shrink-0';
+          avatar.textContent = res.avatar || '👨‍💻';
+
+          var textContainer = document.createElement('div');
+          textContainer.className = 'min-w-0';
+
+          var title = document.createElement('p');
+          title.className = 'text-xs font-bold text-[#0B1F17] truncate';
+          addHighlightedText(title, res.title, query);
+
+          var subtitle = document.createElement('p');
+          subtitle.className = 'text-[10px] text-slate-500 truncate';
+          addHighlightedText(subtitle, res.subtitle, query);
+
+          textContainer.appendChild(title);
+          textContainer.appendChild(subtitle);
+          details.appendChild(avatar);
+          details.appendChild(textContainer);
+
+          var actions = document.createElement('div');
+          actions.className = 'flex items-center gap-1.5 shrink-0';
+
+          var connectButton = document.createElement('button');
+          connectButton.type = 'button';
+          connectButton.className = res.isConnected
             ? 'rounded-lg bg-emerald-100 text-emerald-800 px-2 py-1 text-[10px] font-extrabold hover:bg-emerald-200 transition'
             : 'rounded-lg bg-[#0B1F17] text-[#B9F044] px-2 py-1 text-[10px] font-extrabold hover:bg-[#064E3B] transition';
+          connectButton.textContent = res.isConnected ? '✓ Connected' : '+ Connect';
+          connectButton.addEventListener('click', function (event) {
+            event.stopPropagation();
+            window.togglePeerConnectionFromSearch(res.title);
+          });
 
-          html += '<div class="rounded-xl p-2.5 hover:bg-slate-50 transition border border-transparent hover:border-slate-100 flex items-center justify-between gap-3 mb-1">' +
-            '<div class="flex items-center gap-2.5 min-w-0">' +
-              '<span class="text-2xl shrink-0">' + (res.avatar || '👨‍💻') + '</span>' +
-              '<div class="min-w-0">' +
-                '<p class="text-xs font-bold text-[#0B1F17] truncate">' + highlight(res.title, query) + '</p>' +
-                '<p class="text-[10px] text-slate-500 truncate">' + highlight(res.subtitle, query) + '</p>' +
-              '</div>' +
-            '</div>' +
-            '<div class="flex items-center gap-1.5 shrink-0">' +
-              '<button type="button" onclick="event.stopPropagation(); window.togglePeerConnectionFromSearch(\'' + escapeHtml(res.title) + '\')" class="' + connBtnClass + '">' +
-                connBtnText +
-              '</button>' +
-              '<button type="button" onclick="event.stopPropagation(); window.GyanSetuNetwork.inviteToArena(\'' + escapeHtml(res.title) + '\')" class="rounded-lg border border-[#B9F044]/40 bg-[#B9F044]/15 px-2 py-1 text-[10px] font-extrabold text-[#2F6F11] hover:bg-[#B9F044] hover:text-[#0B1F17] transition" title="1-Click Arena Invite">' +
-                '🏎️ Race' +
-              '</button>' +
-            '</div>' +
-          '</div>';
+          var raceButton = document.createElement('button');
+          raceButton.type = 'button';
+          raceButton.className = 'rounded-lg border border-[#B9F044]/40 bg-[#B9F044]/15 px-2 py-1 text-[10px] font-extrabold text-[#2F6F11] hover:bg-[#B9F044] hover:text-[#0B1F17] transition';
+          raceButton.title = '1-Click Arena Invite';
+          raceButton.textContent = '🏎️ Race';
+          raceButton.addEventListener('click', function (event) {
+            event.stopPropagation();
+            window.GyanSetuNetwork.inviteToArena(res.title);
+          });
+
+          actions.appendChild(connectButton);
+          actions.appendChild(raceButton);
+          card.appendChild(details);
+          card.appendChild(actions);
+          wrapper.appendChild(card);
         } else {
-          html += '<a href="' + res.url + '" class="rounded-xl p-2.5 hover:bg-slate-50 transition border border-transparent hover:border-slate-100 flex items-center justify-between gap-3 block mb-1">' +
-            '<div class="flex items-center gap-2.5 min-w-0">' +
-              '<span class="text-xl shrink-0">' + (res.icon || '⚡') + '</span>' +
-              '<div class="min-w-0">' +
-                '<div class="flex items-center gap-1.5">' +
-                  '<p class="text-xs font-bold text-[#0B1F17] truncate">' + highlight(res.title, query) + '</p>' +
-                  '<span class="rounded bg-slate-100 px-1.5 py-0.2 text-[8px] font-mono text-slate-500 uppercase">' + res.category + '</span>' +
-                '</div>' +
-                '<p class="text-[10px] text-slate-500 truncate">' + highlight(res.subtitle, query) + '</p>' +
-              '</div>' +
-            '</div>' +
-            '<span class="text-xs text-slate-400 shrink-0">&rarr;</span>' +
-          '</a>';
+          var safeUrl = getSafeSearchUrl(res.url);
+          var item = document.createElement(safeUrl ? 'a' : 'div');
+
+          item.className = 'rounded-xl p-2.5 hover:bg-slate-50 transition border border-transparent hover:border-slate-100 flex items-center justify-between gap-3 block mb-1';
+
+          if (safeUrl) item.href = safeUrl;
+
+          var details = document.createElement('div');
+          details.className = 'flex items-center gap-2.5 min-w-0';
+
+          var icon = document.createElement('span');
+          icon.className = 'text-xl shrink-0';
+          icon.textContent = res.icon || '⚡';
+
+          var textContainer = document.createElement('div');
+          textContainer.className = 'min-w-0';
+
+          var titleRow = document.createElement('div');
+          titleRow.className = 'flex items-center gap-1.5';
+
+          var title = document.createElement('p');
+          title.className = 'text-xs font-bold text-[#0B1F17] truncate';
+          addHighlightedText(title, res.title, query);
+
+          var category = document.createElement('span');
+          category.className = 'rounded bg-slate-100 px-1.5 py-0.2 text-[8px] font-mono text-slate-500 uppercase';
+          category.textContent = res.category || '';
+
+          var subtitle = document.createElement('p');
+          subtitle.className = 'text-[10px] text-slate-500 truncate';
+          addHighlightedText(subtitle, res.subtitle, query);
+
+          titleRow.appendChild(title);
+          titleRow.appendChild(category);
+          textContainer.appendChild(titleRow);
+          textContainer.appendChild(subtitle);
+          details.appendChild(icon);
+          details.appendChild(textContainer);
+
+          var arrow = document.createElement('span');
+          arrow.className = 'text-xs text-slate-400 shrink-0';
+          arrow.textContent = '→';
+
+          item.appendChild(details);
+          item.appendChild(arrow);
+          wrapper.appendChild(item);
         }
       });
 
-      html += '</div>';
-      dropdownEl.innerHTML = html;
+      dropdownEl.appendChild(wrapper);
       dropdownEl.classList.remove('hidden');
     }
   };
