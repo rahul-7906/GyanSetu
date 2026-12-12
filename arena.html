@@ -1414,35 +1414,70 @@
     }
 
     function renderTestCases(tests, results = []) {
-      const container = document.getElementById('test-cases-display');
-      container.innerHTML = tests.map((t, i) => {
-        const res = results[i];
-        let statusBadge = `<span class="text-slate-400 font-mono text-[10px]">Not Run</span>`;
-        let cardBorder = `border-white/10 bg-white/5`;
+  const container = document.getElementById('test-cases-display');
+  if (!container) return;
 
-        if (res) {
-          if (res.passed) {
-            statusBadge = `<span class="text-emerald-400 font-bold text-[10px]">✅ Passed</span>`;
-            cardBorder = `border-emerald-500/30 bg-emerald-950/20`;
-          } else {
-            statusBadge = `<span class="text-rose-400 font-bold text-[10px]">❌ Failed</span>`;
-            cardBorder = `border-rose-500/30 bg-rose-950/20`;
-          }
-        }
+  container.replaceChildren();
 
-        return `
-          <div class="rounded-xl border ${cardBorder} p-2.5 text-[11px]">
-            <div class="flex items-center justify-between mb-1">
-              <span class="font-bold text-slate-300">Test ${i + 1}</span>
-              ${statusBadge}
-            </div>
-            <p class="font-mono text-[10px] text-slate-400 truncate">${t.label}</p>
-            <p class="text-[10px] text-slate-400 mt-1">Expected: <span class="text-white font-mono font-bold">${JSON.stringify(t.expected)}</span></p>
-            ${res && !res.passed ? `<p class="text-[10px] text-rose-300 mt-0.5">Got: ${JSON.stringify(res.actual)}</p>` : ''}
-          </div>
-        `;
-      }).join('');
+  tests.forEach((t, i) => {
+    const res = results[i];
+    const passed = res ? !!res.passed : null;
+
+    const card = document.createElement('div');
+    card.className = `rounded-xl border ${
+      passed === true
+        ? 'border-emerald-500/30 bg-emerald-950/20'
+        : passed === false
+          ? 'border-rose-500/30 bg-rose-950/20'
+          : 'border-white/10 bg-white/5'
+    } p-2.5 text-[11px]`;
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between mb-1';
+
+    const testLabel = document.createElement('span');
+    testLabel.className = 'font-bold text-slate-300';
+    testLabel.textContent = `Test ${i + 1}`;
+
+    const status = document.createElement('span');
+    status.className = passed === true
+      ? 'text-emerald-400 font-bold text-[10px]'
+      : passed === false
+        ? 'text-rose-400 font-bold text-[10px]'
+        : 'text-slate-400 font-mono text-[10px]';
+    status.textContent = passed === true
+      ? '✅ Passed'
+      : passed === false
+        ? '❌ Failed'
+        : 'Not Run';
+
+    header.append(testLabel, status);
+
+    const label = document.createElement('p');
+    label.className = 'font-mono text-[10px] text-slate-400 truncate';
+    label.textContent = String(t.label ?? '');
+
+    const expected = document.createElement('p');
+    expected.className = 'text-[10px] text-slate-400 mt-1';
+    expected.append('Expected: ');
+
+    const expectedValue = document.createElement('span');
+    expectedValue.className = 'text-white font-mono font-bold';
+    expectedValue.textContent = JSON.stringify(t.expected);
+    expected.appendChild(expectedValue);
+
+    card.append(header, label, expected);
+
+    if (res && !res.passed) {
+      const actual = document.createElement('p');
+      actual.className = 'text-[10px] text-rose-300 mt-0.5';
+      actual.textContent = `Got: ${JSON.stringify(res.actual)}`;
+      card.appendChild(actual);
     }
+
+    container.appendChild(card);
+  });
+}
 
     function changeLanguage() {
       currentLang = document.getElementById('code-lang-select').value;
@@ -1577,16 +1612,16 @@
         }
       }
 
-      // 5. Record User Activity for dynamic Subject Mastery Tracking
-      if (myUser && window.GyanSetuAuth?.recordUserActivity) {
-        window.GyanSetuAuth.recordUserActivity(myUser.id, {
-          type: 'CODE_SOLVED',
-          subject: 'DSA',
-          title: p.title,
-          xp: 35,
-          credits: creditsAwarded
-        });
-      }
+              // 5. Record User Activity for dynamic Subject Mastery Tracking
+        if (myUser && window.GyanSetuAuth?.recordUserActivity) {
+          window.GyanSetuAuth.recordUserActivity(myUser.id, {
+            type: 'CODE_SOLVED',
+            subject: 'DSA',
+            title: p.title,
+            xp: 0,
+            credits: 0
+          });
+        }
 
       // 6. Ensure match is running, boost the active team's vehicle and broadcast
       if (!matchRunning) {
@@ -1610,7 +1645,7 @@
         }
       });
 
-      feedback.innerHTML = `🎉 <strong>ACCEPTED!</strong> +${creditsAwarded} Platform Credits &amp; +${rrAwarded} RR deposited to your account!`;
+      feedback.innerHTML = '🎉 <strong>ACCEPTED!</strong> Challenge solved! Platform rewards are temporarily unavailable.';
       feedback.className = 'mt-4 rounded-xl bg-emerald-500/20 border border-emerald-500/40 p-3 text-center text-xs font-black text-emerald-300';
       feedback.classList.remove('hidden');
 
@@ -1788,13 +1823,13 @@
             'gk': 'Tech & Systems',
             'aptitude': 'Aptitude & Logic'
           };
-          window.GyanSetuAuth.recordUserActivity(myUser.id, {
-            type: 'QUIZ_SOLVED',
-            subject: subjectMap[currentTopic] || 'General',
-            title: `Quiz: ${currentQuizQ.subtopic || currentTopic}`,
-            xp: 10,
-            credits: 5
-          });
+window.GyanSetuAuth.recordUserActivity(myUser.id, {
+  type: 'QUIZ_SOLVED',
+  subject: subjectMap[currentTopic] || 'General',
+  title: `Quiz: ${currentQuizQ.subtopic || currentTopic}`,
+  xp: 0,
+  credits: 0
+});
         }
 
         if (!matchRunning) {
@@ -1802,8 +1837,8 @@
         }
         TEAMS[myTeam].pts = Math.min(100, TEAMS[myTeam].pts + 10);
         updateCarPosition(myTeam, 'boost');
-        addCombatLog(`⚡ ${TEAMS[myTeam].name} solved Theory Sprint correctly! (+10 pts & +5 🪙 Credits)`);
-        feedback.innerHTML = `✅ <strong>CORRECT!</strong> +5 Credits &amp; +5 RR awarded to your account!`;
+addCombatLog(`⚡ ${TEAMS[myTeam].name} solved Theory Sprint correctly! (+10 pts)`);
+feedback.innerHTML = '✅ <strong>CORRECT!</strong> Answer recorded! Platform rewards are temporarily unavailable.';
         feedback.className = 'mt-4 rounded-xl bg-emerald-500/20 border border-emerald-500/40 p-3 text-center text-xs font-black text-emerald-300';
       } else {
         playSound('error');
@@ -2090,11 +2125,16 @@
       // Record Credits and RR in Ledgers
       const awardBox = document.getElementById('credit-award-box');
       if (isMyTeamWinner && myUser) {
-        awardBox.classList.remove('hidden');
-        document.getElementById('reward-credits-amount').textContent = `+${CREDIT_CONFIG.REWARDS.WIN_TEAM_CHALLENGE}`;
-        const rrReward = (typeof RR_CONFIG !== 'undefined') ? RR_CONFIG.REWARDS.TEAM_CHALLENGE_WIN : 25;
-        document.getElementById('reward-rr-amount').textContent = `+${rrReward}`;
+const rrReward = (typeof RR_CONFIG !== 'undefined') ? RR_CONFIG.REWARDS.TEAM_CHALLENGE_WIN : 25;
 
+if (String(myUser.id).startsWith('demo')) {
+  awardBox.classList.remove('hidden');
+  document.getElementById('reward-credits-amount').textContent = `+${CREDIT_CONFIG.REWARDS.WIN_TEAM_CHALLENGE}`;
+  document.getElementById('reward-rr-amount').textContent = `+${rrReward}`;
+} else {
+  awardBox.classList.add('hidden');
+  addCombatLog('🏁 Race victory! Platform rewards are temporarily unavailable.');
+}
         // Deposit credits
         const res = await window.recordCreditTransaction(sb, {
           userId: myUser.id,
@@ -2147,8 +2187,8 @@
             type: 'ARENA_RACE_WIN',
             subject: mappedSubject,
             title: `Arena Race Victory (${mappedSubject})`,
-            xp: 30,
-            credits: CREDIT_CONFIG.REWARDS.WIN_TEAM_CHALLENGE
+xp: 0,
+credits: 0
           });
         }
       } else if (!isMyTeamWinner && myUser) {
@@ -3134,14 +3174,57 @@
     window.addEventListener('pagehide', stopArenaVoice);
 
     function addCombatLog(msg) {
-      const feed = document.getElementById('combat-feed');
-      const time = new Date().toLocaleTimeString([], { minute: '2-digit', second: '2-digit' });
-      const item = document.createElement('div');
-      item.className = 'rounded-xl bg-white/5 p-2 border border-white/5 flex items-start gap-2 animate-fadeIn';
-      item.innerHTML = `<span class="text-slate-400 text-[10px] font-mono mt-0.5">${time}</span> <span class="text-white text-xs leading-tight">${msg}</span>`;
-      feed.insertBefore(item, feed.firstChild);
-      if (feed.children.length > 25) feed.lastChild.remove();
+  const feed = document.getElementById('combat-feed');
+  if (!feed) return;
+
+  const time = new Date().toLocaleTimeString([], {
+    minute: '2-digit',
+    second: '2-digit'
+  });
+
+  const item = document.createElement('div');
+  item.className = 'rounded-xl bg-white/5 p-2 border border-white/5 flex items-start gap-2 animate-fadeIn';
+
+  const timeSpan = document.createElement('span');
+  timeSpan.className = 'text-slate-400 text-[10px] font-mono mt-0.5';
+  timeSpan.textContent = time;
+
+  const messageSpan = document.createElement('span');
+  messageSpan.className = 'text-white text-xs leading-tight';
+
+  // Allow only the intended <strong> formatting.
+  // All interpolated content is inserted as plain text.
+  const pattern = /<strong>([\s\S]*?)<\/strong>/gi;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = pattern.exec(String(msg)))) {
+    if (match.index > lastIndex) {
+      messageSpan.appendChild(
+        document.createTextNode(String(msg).slice(lastIndex, match.index))
+      );
     }
+
+    const strong = document.createElement('strong');
+    strong.textContent = match[1];
+    messageSpan.appendChild(strong);
+
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < String(msg).length) {
+    messageSpan.appendChild(
+      document.createTextNode(String(msg).slice(lastIndex))
+    );
+  }
+
+  item.append(timeSpan, messageSpan);
+  feed.insertBefore(item, feed.firstChild);
+
+  if (feed.children.length > 25) {
+    feed.lastChild.remove();
+  }
+}
   </script>
 </body>
 </html>

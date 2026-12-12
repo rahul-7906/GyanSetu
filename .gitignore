@@ -1,6 +1,7 @@
 # GyanSetu Open Source .gitignore
 
 # Environment & Secret Variables
+.env.production
 .env
 .env.local
 .env.development.local
@@ -52,3 +53,9 @@ scratch/
 *.tmp
 *.bak
 .vercel
+
+# Supabase local metadata
+supabase/.temp/
+
+# All environment-specific files
+.env.*

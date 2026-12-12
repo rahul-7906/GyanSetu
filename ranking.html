@@ -250,7 +250,7 @@
                 <span class="flex items-center gap-1.5">🏆 RR (Rank Rating)</span>
                 <span class="text-[10px] rounded-full bg-[#B9F044] px-2 py-0.5 text-[#0B1F17]">Competitive</span>
               </div>
-              <p class="text-[11px] text-slate-700 mt-1">RR controls your competitive rank tier. The leaderboard score also includes verified wins, activity, XP, and credits, so meaningful progress can move your leaderboard position.</p>
+<p class="text-[11px] text-slate-700 mt-1">RR controls your competitive rank tier. The leaderboard score also includes verified wins, activity, and XP, so meaningful progress can move your leaderboard position.</p>
             </div>
           </div>
         </div>
@@ -298,7 +298,7 @@
               </div>
             </div>
             <p class="text-[10px] text-slate-400 italic">No RR loss for watching lectures, opening notes, or normal inactivity.</p>
-            <p class="text-[10px] text-slate-500 italic">Leaderboard score = RR + (25 × verified wins) + (5 × activity) + (XP ÷ 10) + (credits ÷ 10). RR alone determines the rank tier.</p>
+<p class="text-[10px] text-slate-500 italic">Leaderboard score = RR + (25 × verified wins) + (5 × activity) + (XP ÷ 10). RR alone determines the rank tier.</p>
           </div>
         </div>
 
@@ -320,7 +320,7 @@
           </h3>
           <p><strong>Automatic Promotion:</strong> Reaching the exact RR threshold triggers an instant division promotion (e.g., Gold II &rarr; Gold I) and celebration.</p>
           <p><strong>Rank Protection Buffer:</strong> Upon reaching a major tier (Silver, Gold, Platinum, Diamond, Master), learners receive <strong>1 Rank Protection Buffer</strong>. If a loss would otherwise drop you to the lower tier, the protection is consumed once to preserve your rank.</p>
-          <p><strong>Leaderboard scoring:</strong> Every learner is ordered by the combined leaderboard score: RR + verified wins, activity, XP, and credits using the weights shown above. A stable profile ID is used only when the final score is equal.</p>
+<p><strong>Leaderboard scoring:</strong> Every learner is ordered by the combined leaderboard score: RR + verified wins, activity, and XP using the weights shown above. A stable profile ID is used only when the final score is equal.</p>
         </div>
 
         <!-- FAQ Accordion -->
@@ -334,7 +334,7 @@
               <span>Does spending credits reduce my rank?</span>
               <span class="transition group-open:rotate-180">&darr;</span>
             </summary>
-            <p class="mt-2 text-slate-600 text-[11px] leading-relaxed">Spending credits never reduces your RR. Credits are used for notes and sessions, and your remaining balance only matters as a final tie-breaker when other leaderboard values are identical.</p>
+<p class="mt-2 text-slate-600 text-[11px] leading-relaxed">Spending credits never reduces your RR. Credits are used for notes and sessions, and your remaining credit balance does not affect your leaderboard score or rank.</p>
           </details>
 
           <details class="group rounded-xl border border-slate-100 bg-slate-50/80 p-3 [&_summary::-webkit-details-marker]:hidden cursor-pointer">
@@ -421,12 +421,12 @@
   <!-- JAVASCRIPT LEADERBOARD LOGIC & REALTIME INTEGRATION         -->
   <!-- ============================================================ -->
   <script>
-    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
 
     let activeScope = 'global';
     let searchQuery = '';
     let currentProfile = null;
     let allPeers = [];
+    let leaderboardLoadFailed = false;
 
     document.addEventListener('DOMContentLoaded', async () => {
       if (window.GyanSetuAuth?.requireAuth) {
@@ -488,34 +488,38 @@
             activity_count: Number(prof.activity_count ?? 0)
           };
 
-                // 4. Fetch leaderboard users directly from Supabase only.
-        const { data: peers, error: peersError } = await window.sbClient
-          .from('profiles')
-          .select('id, email, full_name, department, role, study_track, credits, xp, rr, streak, college, city, state, country, challenge_wins, activity_count')
-          .order('rr', { ascending: false })
-          .limit(50);
+                // Fetch leaderboard users through the secured database RPC.
+          // Assume failure until the RPC completes successfully.
+          leaderboardLoadFailed = true;
 
-        if (peersError) {
-          console.error('[GyanSetu] Leaderboard fetch failed:', peersError);
-          allPeers = [];
-        } else {
-          allPeers = (peers || [])
-            .filter(p => p && p.id && !String(p.id).startsWith('demo-'))
-            .map(p => ({
-              ...p,
-              rr: Number(p.rr ?? 1000),
-              xp: Number(p.xp ?? 0),
-              credits: Number(p.credits ?? 0),
-              streak: Number(p.streak ?? 0),
-              challenge_wins: Number(p.challenge_wins ?? 0),
-              activity_count: Number(p.activity_count ?? 0)
-            }));
-        }
+          const { data: peers, error: peersError } =
+            await window.sbClient.rpc('get_leaderboard');
 
-                        // 7. The database results are authoritative.
+          if (peersError) {
+            console.error('[GyanSetu] Leaderboard fetch failed:', peersError);
+            allPeers = [];
+          } else {
+            leaderboardLoadFailed = false;
+            allPeers = (peers || [])
+              .filter(p => p && p.id)
+              .map(p => ({
+                ...p,
+                rr: Number(p.rr ?? 1000),
+                xp: Number(p.xp ?? 0),
+                streak: Number(p.streak ?? 0),
+                challenge_wins: Number(p.challenge_wins ?? 0),
+                activity_count: Number(p.activity_count ?? 0),
+                leaderboard_score: Number(p.leaderboard_score ?? 0),
+                global_rank: Number(p.global_rank ?? 0),
+                college_rank: p.college_rank == null ? null : Number(p.college_rank)
+              }));
+          }
+
+          // 7. The database results are authoritative.
         // Do not overwrite them with cached profile data.
 
       } catch (e) {
+        leaderboardLoadFailed = true;
         console.warn('Error loading leaderboard profile:', e);
       }
 
@@ -565,17 +569,10 @@
         document.getElementById('bar-rr-fill').style.width =
           `${rankInfo.progressPct}%`;
 
-        // Calculate actual leaderboard positions
-        const sortedGlobal = [...allPeers].sort(comparePeers);
-        const globalPos =
-          sortedGlobal.findIndex(p => p.id === currentProfile.id) + 1;
-
-        const collegePeers = allPeers
-          .filter(p => p.college && p.college === currentProfile.college)
-          .sort(comparePeers);
-
-        const collegePos =
-          collegePeers.findIndex(p => p.id === currentProfile.id) + 1;
+        // Use authoritative ranks returned by the database.
+        const ownEntry = allPeers.find(p => p.id === currentProfile.id);
+        const globalPos = Number(ownEntry?.global_rank) || 0;
+        const collegePos = Number(ownEntry?.college_rank) || 0;
 
         document.getElementById('bar-global-rank').textContent =
           globalPos > 0 ? globalPos : '—';
@@ -588,17 +585,11 @@
 
       // ── Deterministic Peer Comparison (Tie-Breaking) ─────────────────
       function comparePeers(a, b) {
-        const scoreA = window.calculateLeaderboardScore
-          ? window.calculateLeaderboardScore(a)
-          : (Number(a.rr) || 1000);
-        const scoreB = window.calculateLeaderboardScore
-          ? window.calculateLeaderboardScore(b)
-          : (Number(b.rr) || 1000);
+        const scoreA = Number(a.leaderboard_score ?? a.rr ?? 0);
+        const scoreB = Number(b.leaderboard_score ?? b.rr ?? 0);
 
-        // Higher combined leaderboard score
         if (scoreB !== scoreA) return scoreB - scoreA;
 
-        // Stable tie-breaker
         return String(a.id || a.full_name).localeCompare(String(b.id || b.full_name));
       }
 
@@ -683,12 +674,9 @@
 
       container.innerHTML = podiumOrder.map(item => {
         if (!item.peer) return '';
-                  const peerRR = Number(item.peer.rr ?? 0);
-          const peerCredits = Number(item.peer.credits ?? 0);
-          const rankInfo = calculateRank(peerRR);
-          const score = window.calculateLeaderboardScore
-            ? window.calculateLeaderboardScore(item.peer)
-            : peerRR;
+const peerRR = Number(item.peer.rr ?? 0);
+const rankInfo = calculateRank(peerRR);
+const score = Number(item.peer.leaderboard_score ?? peerRR);
         const isMe = currentProfile && (item.peer.id === currentProfile.id || item.peer.full_name === currentProfile.full_name);
 
         return `
@@ -710,7 +698,6 @@
                 <div class="text-right">
                   <span class="font-black font-mono text-ink">${score.toLocaleString()} Score</span>
                   <span class="block text-[10px] font-semibold text-slate-400">${peerRR.toLocaleString()} RR</span>
-                  <span class="block text-[10px] font-black text-[#2F6F11]">🪙 ${peerCredits.toLocaleString()}</span>
                 </div>
               </div>
             </div>
@@ -724,7 +711,9 @@
       if (!peers || peers.length === 0) {
         container.innerHTML = `
           <div class="p-8 text-center text-xs font-semibold text-slate-400">
-            No registered campus learners found for this scope & filter.
+            ${leaderboardLoadFailed
+              ? 'Leaderboard could not be loaded. Please refresh and try again.'
+              : 'No registered campus learners found for this scope & filter.'}
           </div>`;
         return;
       }
@@ -732,13 +721,10 @@
       container.innerHTML = peers.map((peer, idx) => {
         const rank = idx + 1;
         const peerRR = Number(peer.rr ?? 0);
-        const peerCredits = Number(peer.credits ?? 0);
         const peerXP = Number(peer.xp ?? 0);
         const peerStreak = Number(peer.streak ?? 0);
         const rankInfo = calculateRank(peerRR);
-        const score = window.calculateLeaderboardScore
-          ? window.calculateLeaderboardScore(peer)
-          : peerRR;
+const score = Number(peer.leaderboard_score ?? peerRR);
         const isMe = currentProfile && (peer.id === currentProfile.id || peer.full_name === currentProfile.full_name);
 
         let rankBadgeClass = 'text-slate-500 font-mono font-bold';
@@ -770,14 +756,14 @@
               </div>
             </div>
 
-                            <p class="text-[10px] font-semibold text-slate-400">${peerRR.toLocaleString()} RR</p>
-                <div class="flex items-center justify-end gap-1.5 mt-0.5">
-                  <span class="inline-block rounded-full px-2 py-0.5 text-[9px] font-extrabold ${rankInfo.badgeBg}">
-                    ${rankInfo.fullName}
-                  </span>
-                  <span class="inline-flex items-center gap-0.5 rounded-full bg-[#B9F044]/20 border border-[#B9F044]/40 px-1.5 py-0.5 text-[9px] font-black text-[#2F6F11]">
-                    🪙 ${peerCredits.toLocaleString()}
-                  </span>
+                               <div class="text-right">
+                  <p class="text-[10px] font-semibold text-slate-400">${peerRR.toLocaleString()} RR</p>
+                  <p class="text-[10px] font-black text-ink">${score.toLocaleString()} Score</p>
+                  <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                    <span class="inline-block rounded-full px-2 py-0.5 text-[9px] font-extrabold ${rankInfo.badgeBg}">
+                      ${rankInfo.fullName}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -844,16 +830,8 @@
       `).join('');
     }
 
-    window.addEventListener('gyansetu:rr-updated', (e) => {
-      if (e.detail?.newRR != null && currentProfile) {
-        currentProfile.rr = e.detail.newRR;
-        if (allPeers && allPeers.length > 0) {
-          const idx = allPeers.findIndex(p => p.id === currentProfile.id || p.full_name === currentProfile.full_name);
-          if (idx >= 0) allPeers[idx].rr = e.detail.newRR;
-        }
-        updateUserNavAndPinnedBar();
-        renderLeaderboardUI();
-      }
+    window.addEventListener('gyansetu:rr-updated', () => {
+      loadProfileAndLeaderboard();
     });
 
     function escapeHtml(str) {

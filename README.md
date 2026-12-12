@@ -130,10 +130,15 @@ Gyan-Setu/
 ├── session.html             # 15-Minute Live Session, timer, YouTube hub & escrow system
 ├── ranking.html             # Campus leaderboard, department filters & RR rank ladder
 ├── room.html                # Live collaborative code editor & whiteboard canvas
-├── login.html               # Central authentication with 1-click confirmation bypass
+├── login.html               # Central authentication using Supabase Auth
 ├── vercel.json              # Vercel deployment & routing configuration
-├── supabase_setup.sql       # Complete database schema, RLS policies & ledger triggers
-├── SUPABASE_SETUP_GUIDE.md  # 2-minute Supabase database initialization guide
+├── supabase_setup.sql       # LEGACY: deprecated; do not execute for new setups
+├── supabase/
+│   └── migrations/           # Current database migrations (execute in order)
+│       ├── 001_initial_backend.sql
+│       ├── 002_secure_session_functions.sql
+│       └── 003_leaderboard_rpc.sql
+├── SUPABASE_SETUP_GUIDE.md  # DEPRECATED: points to current migration instructions
 ├── README.md                # Comprehensive project documentation
 ├── css/
 │   └── style.css            # Custom animations, scrollbar utilities & glowing effects

@@ -1760,32 +1760,9 @@
       const container = document.getElementById('leaderboard-rows');
       if (!container) return;
 
-      let displayList = Array.isArray(rows) ? [...rows] : [];
-
-      // Filter out any mock/demo IDs (e.g. demo-*, peer-c*, etc.)
-      displayList = displayList.filter(p => p && !String(p.id || '').startsWith('demo-') && !String(p.id || '').startsWith('peer-c'));
-
-      // If currentProfile exists and is not in displayList, include it
-      if (currentProfile) {
-        const myIdx = displayList.findIndex(p => 
-          (currentUserId && p.id === currentUserId) || 
-          (p.email && currentProfile.email && p.email.toLowerCase() === currentProfile.email.toLowerCase()) ||
-          (p.full_name && currentProfile.full_name && p.full_name.toLowerCase() === currentProfile.full_name.toLowerCase())
-        );
-        if (myIdx >= 0) {
-          displayList[myIdx] = { ...displayList[myIdx], ...currentProfile };
-        } else {
-          displayList.push(currentProfile);
-        }
-      }
-
-      // Keep the dashboard leaderboard aligned with ranking.html.
-      displayList.sort((a, b) => {
-        const scoreA = window.calculateLeaderboardScore ? window.calculateLeaderboardScore(a) : (Number(a.rr) || 1000);
-        const scoreB = window.calculateLeaderboardScore ? window.calculateLeaderboardScore(b) : (Number(b.rr) || 1000);
-        if (scoreB !== scoreA) return scoreB - scoreA;
-        return String(a.id || a.full_name).localeCompare(String(b.id || b.full_name));
-      });
+      // Preserve the database-calculated leaderboard order and values.
+      const displayList = (Array.isArray(rows) ? rows : [])
+        .filter(p => p && !String(p.id || '').startsWith('demo-') && !String(p.id || '').startsWith('peer-c'));
 
       if (displayList.length === 0) {
         container.innerHTML = `
@@ -1799,15 +1776,11 @@
       }
 
       container.innerHTML = displayList.slice(0, 10).map((row, index) => {
-        const isMe = currentUserId && (
-          row.id === currentUserId || 
-          (row.email && currentProfile?.email && row.email.toLowerCase() === currentProfile.email.toLowerCase()) ||
-          (row.full_name && currentProfile?.full_name && row.full_name.toLowerCase() === currentProfile.full_name.toLowerCase())
-        );
-        const rankMedal = index === 0 ? '🥇' : (index === 1 ? '🥈' : (index === 2 ? '🥉' : `${index + 1}`));
+        const isMe = Boolean(currentUserId && row.id === currentUserId);
+        const rank = Number(row.global_rank) || index + 1;
+        const rankMedal = rank === 1 ? '🥇' : (rank === 2 ? '🥈' : (rank === 3 ? '🥉' : `${rank}`));
         const initials = (row.full_name || 'U').split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase() || 'U';
-        const rr = Number(row.rr) || 1000;
-        const credits = Number(row.credits) || 0;
+        const rr = Number.isFinite(Number(row.rr)) ? Number(row.rr) : null;
         const xp = Number(row.xp) || 0;
 
         return `
@@ -1825,10 +1798,10 @@
             </div>
             <div class="text-right flex items-center gap-1.5">
               <span class="inline-flex items-center rounded-full bg-[#F4FBEA] border border-[#B9F044]/40 px-2 py-0.5 text-[10px] font-black text-[#2F6F11]">
-                🏆 ${rr} RR
+                🏆 ${rr === null ? '—' : rr} RR
               </span>
               <span class="hidden sm:inline-flex items-center gap-0.5 rounded-full bg-amber-50 border border-amber-200/70 px-2 py-0.5 text-[10px] font-black text-amber-700">
-                🪙 ${credits} · ⚡ ${xp}
+                ⚡ ${xp} XP
               </span>
             </div>
           </div>
@@ -2634,33 +2607,7 @@
 
       const submitBtn = document.getElementById('btn-submit-challenge');
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Verifying & Awarding...';
-
-      const res = await window.recordCreditTransaction(sbClient, {
-        userId: currentUserId,
-        amount: CREDIT_CONFIG.REWARDS.COMPLETE_CHALLENGE,
-        type: 'EARN',
-        reason: `Challenge Solved: ${chal.title}`,
-        referenceType: 'CHALLENGE',
-        referenceId: `chal_${activeChallengeType}`,
-        idempotencyKey: `CHALLENGE:${currentUserId}:${activeChallengeType}`
-      });
-
-      if (!res.success) {
-        if (res.isDuplicate) {
-          feedback.textContent = '✅ You have already claimed credits for this challenge.';
-          feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
-          feedback.classList.remove('hidden');
-          showToast('Challenge already completed earlier.');
-        } else {
-          feedback.textContent = res.error || 'Could not award credits.';
-          feedback.className = 'mt-2 text-center text-xs font-bold text-red-600';
-          feedback.classList.remove('hidden');
-        }
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Submit Answer →';
-        return;
-      }
+      submitBtn.textContent = 'Verifying Answer...';
 
       // Save to solved challenges set in localStorage
       try {
@@ -2674,37 +2621,20 @@
       // Re-render challenges grid to update solved status
       renderChallengesGrid();
 
-      // Also award +20 RR for competitive challenge win
-      if (typeof window.recordRRTransaction === 'function') {
-        await window.recordRRTransaction(sbClient, {
-          userId: currentUserId,
-          amount: RR_CONFIG.REWARDS.CHALLENGE_WIN,
-          reason: `Challenge Won: ${chal.title}`,
-          referenceType: 'CHALLENGE',
-          referenceId: `chal_${activeChallengeType}`,
-          idempotencyKey: `RR_CHALLENGE:${currentUserId}:${activeChallengeType}`
-        });
-      }
-
       // Record real-time user activity for Subject Mastery Tracking
       if (window.GyanSetuAuth?.recordUserActivity) {
         window.GyanSetuAuth.recordUserActivity(currentUserId, {
           type: 'CHALLENGE_SOLVED',
           subject: (chal.category === 'dsa') ? 'DSA' : ((chal.category === 'ai') ? 'Python' : 'Web Dev'),
           title: chal.title,
-          xp: 25,
-          credits: 10
+
+          xp: 0,
+          credits: 0
         });
       }
 
-      if (res.success && currentProfile) {
-        currentProfile.credits = res.newBalance;
-        if (res.newXp) currentProfile.xp = res.newXp;
-        renderUser(currentProfile);
-      }
-
       closeChallengeModal();
-      showToast(`🎉 Correct! +10 Credits &amp; +20 RR awarded!`);
+      showToast('🎉 Correct! Challenge solved. Platform rewards are temporarily unavailable.');
       submitBtn.disabled = false;
       submitBtn.textContent = 'Submit Answer →';
 
@@ -2808,107 +2738,70 @@
       document.getElementById('note-upload-modal').classList.replace('flex', 'hidden');
     }
 
-    async function submitNoteContribution() {
-      if (!currentUserId && !sessionStorage.getItem('gyansetu_demo_mode')) {
-        showToast('Please login first.', 'info');
-        return;
-      }
+async function submitNoteContribution() {
+  if (!currentUserId || !sbClient) {
+    showToast('Please login first.', 'info');
+    return;
+  }
 
-      const subject = document.getElementById('upload-note-subject').value.trim();
-      const title = document.getElementById('upload-note-title').value.trim();
-      const content = document.getElementById('upload-note-content').value.trim();
-      const feedback = document.getElementById('note-upload-feedback');
+  const subject = document.getElementById('upload-note-subject').value.trim();
+  const title = document.getElementById('upload-note-title').value.trim();
+  const content = document.getElementById('upload-note-content').value.trim();
+  const feedback = document.getElementById('note-upload-feedback');
+  const btn = document.getElementById('btn-submit-note');
 
-      if (!subject || subject.length < 2) {
-        feedback.textContent = 'Please enter a valid subject / course.';
-        feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
-        feedback.classList.remove('hidden');
-        return;
-      }
+  if (subject.length < 2 || subject.length > 100) {
+    feedback.textContent = 'Subject must contain 2 to 100 characters.';
+    feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
+    feedback.classList.remove('hidden');
+    return;
+  }
 
-      if (!title || title.length < 5) {
-        feedback.textContent = 'Note title must be at least 5 characters.';
-        feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
-        feedback.classList.remove('hidden');
-        return;
-      }
+  if (title.length < 5 || title.length > 160) {
+    feedback.textContent = 'Title must contain 5 to 160 characters.';
+    feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
+    feedback.classList.remove('hidden');
+    return;
+  }
 
-      if (!content || content.length < 15) {
-        feedback.textContent = 'Please share more detail or content (min 15 characters).';
-        feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
-        feedback.classList.remove('hidden');
-        return;
-      }
+  if (content.length < 15 || content.length > 20000) {
+    feedback.textContent = 'Content must contain 15 to 20000 characters.';
+    feedback.className = 'mt-2 text-center text-xs font-bold text-amber-600';
+    feedback.classList.remove('hidden');
+    return;
+  }
 
-      const btn = document.getElementById('btn-submit-note');
-      btn.disabled = true;
-      btn.textContent = 'Validating & Rewarding...';
+  btn.disabled = true;
+  btn.textContent = 'Submitting...';
 
-      const res = await window.recordCreditTransaction(sbClient, {
-        userId: currentUserId,
-        amount: CREDIT_CONFIG.REWARDS.UPLOAD_NOTES,
-        type: 'EARN',
-        reason: `Notes Contribution: ${title}`,
-        referenceType: 'NOTE_CONTRIBUTION',
-        referenceId: `note_contrib_${Date.now()}`
-      });
+  try {
+    const { data, error } = await sbClient.rpc('submit_note_contribution', {
+      p_subject: subject,
+      p_title: title,
+      p_content: content
+    });
 
-      if (!res.success) {
-        feedback.textContent = res.error || 'Failed to submit notes.';
-        feedback.className = 'mt-2 text-center text-xs font-bold text-red-600';
-        feedback.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = 'Submit Note (+10) →';
-        return;
-      }
+    if (error) throw error;
 
-      // Save newly contributed note into localStorage and active pool
-      const noteId = `note_contrib_${Date.now()}`;
-      const newNote = {
-        id: noteId,
-        title: title,
-        subject: subject,
-        subjectBadge: 'bg-emerald-100 text-emerald-800',
-        summary: content.substring(0, 95) + '...',
-        author: currentProfile?.full_name || 'Campus Student',
-        cost: 5,
-        body: `
-          <div class="space-y-3">
-            <h4 class="font-extrabold text-[#0B1F17] text-sm">${escapeHtml(title)}</h4>
-            <p class="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">${escapeHtml(content)}</p>
-            <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
-              <span>Author: <strong>${escapeHtml(currentProfile?.full_name || 'Campus Peer')}</strong></span>
-              <span>Verified Campus Study Note</span>
-            </div>
-          </div>`
-      };
-
-      try {
-        const stored = JSON.parse(localStorage.getItem('gyansetu_campus_notes') || '{}');
-        stored[noteId] = newNote;
-        localStorage.setItem('gyansetu_campus_notes', JSON.stringify(stored));
-        // Auto-unlock for author
-        localStorage.setItem(`unlocked_note_${currentUserId || 'demo'}_${noteId}`, 'true');
-      } catch (e) {}
-
-      // Also award +10 RR for verified educational note contribution
-      if (typeof window.recordRRTransaction === 'function') {
-        await window.recordRRTransaction(sbClient, {
-          userId: currentUserId,
-          amount: RR_CONFIG.REWARDS.HELPFUL_VERIFIED_CONTRIBUTION,
-          reason: `Notes Contribution: ${title}`,
-          referenceType: 'CONTRIBUTION',
-          referenceId: noteId
-        });
-      }
-
-      renderNotesGrid();
-      closeNoteUploadModal();
-      showToast('🎉 +10 Credits &amp; +10 RR awarded! Note published to Campus Vault.');
-      btn.disabled = false;
-      btn.textContent = 'Submit Note (+10) →';
-      await loadDashboard();
+    if (!data) {
+      throw new Error('Submission could not be confirmed.');
     }
+
+    closeNoteUploadModal();
+    showToast('Note submitted successfully! It is awaiting admin review. Rewards are granted after approval.');
+    await loadDashboard();
+
+  } catch (error) {
+    console.error('Note submission failed:', error);
+    feedback.textContent = error.message || 'Failed to submit note.';
+    feedback.className = 'mt-2 text-center text-xs font-bold text-red-600';
+    feedback.classList.remove('hidden');
+
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Submit Note →';
+  }
+}
 
     function openProfileEditor() {
       closeProfileDropdown();
@@ -3049,7 +2942,7 @@
         if (window.GyanSetuAuth?.getAllRegisteredPeers) {
           peers = await window.GyanSetuAuth.getAllRegisteredPeers(userId);
         } else {
-          const { data } = await sbClient.from('profiles').select('*').neq('id', userId);
+          const { data } = await sbClient.from('public_profiles').select('*').neq('id', userId);
           if (data) peers = data;
         }
       } catch (e) {
@@ -3058,61 +2951,30 @@
       renderMentors(peers);
 
       // Fetch sessions safely
-      let mySessions = [];
-      try {
-        const { data: allSessions } = await sbClient
-          .from('sessions').select('*')
-          .order('created_at', { ascending: false }).limit(30);
-        mySessions = (allSessions || []).filter(s =>
-          s.learner_id === userId || s.mentor_id === userId ||
-          s.learner_name === profile.full_name || s.mentor_name === profile.full_name
-        );
-        renderSessions(mySessions);
-      } catch (e) {
-        console.warn('Error fetching sessions:', e);
-      }
+      const { data: allSessions, error: sessionsError } = await sbClient
+  .from('sessions')
+  .select('*')
+  .or(`learner_id.eq.${userId},mentor_id.eq.${userId}`)
+  .order('created_at', { ascending: false })
+  .limit(30);
 
-      // Fetch leaderboard of real registered students
+if (sessionsError) throw sessionsError;
+
+mySessions = allSessions || [];
+renderSessions(mySessions);
+      // Fetch the trusted, database-calculated leaderboard
       let leaderboard = [];
       try {
-        let allStudents = [];
-        if (window.GyanSetuAuth?.getAllRegisteredUsers) {
-          allStudents = await window.GyanSetuAuth.getAllRegisteredUsers();
-        } else if (sbClient) {
-          const { data } = await sbClient.from('profiles')
-            .select('*').order('xp', { ascending: false }).limit(20);
-          allStudents = data || [];
-        }
+        if (!sbClient) throw new Error('Supabase client unavailable');
 
-        // Filter out any mock/demo IDs (e.g. demo-*, peer-c*, etc.)
-        allStudents = (allStudents || []).filter(p => p && !String(p.id || '').startsWith('demo-') && !String(p.id || '').startsWith('peer-c'));
+        const { data, error } = await sbClient.rpc('get_leaderboard');
+        if (error) throw error;
 
-        // Ensure current user profile is present with latest credits & XP
-        if (profile) {
-          const myIdx = allStudents.findIndex(s => 
-            (userId && s.id === userId) || 
-            (s.email && email && s.email.toLowerCase() === email.toLowerCase()) ||
-            (profile.full_name && s.full_name && s.full_name.toLowerCase() === profile.full_name.toLowerCase())
-          );
-          if (myIdx >= 0) {
-            allStudents[myIdx] = { ...allStudents[myIdx], ...profile };
-          } else {
-            allStudents.push(profile);
-          }
-        }
-
-        // Match the full ranking page's combined leaderboard score.
-        leaderboard = allStudents.sort((a, b) => {
-          const scoreA = window.calculateLeaderboardScore ? window.calculateLeaderboardScore(a) : (Number(a.rr) || 1000);
-          const scoreB = window.calculateLeaderboardScore ? window.calculateLeaderboardScore(b) : (Number(b.rr) || 1000);
-          if (scoreB !== scoreA) return scoreB - scoreA;
-          return String(a.id || a.full_name).localeCompare(String(b.id || b.full_name));
-        }).slice(0, 10);
-
+        leaderboard = Array.isArray(data) ? data : [];
         renderLeaderboard(leaderboard);
       } catch (e) {
-        console.warn('Error fetching leaderboard:', e);
-        renderLeaderboard(profile ? [profile] : []);
+        console.warn('Error fetching database leaderboard:', e);
+        renderLeaderboard([]);
       }
 
       // Fetch credit ledger safely
@@ -3141,33 +3003,40 @@
       renderChallengesGrid();
       renderNotesGrid();
 
-      const rank = (leaderboard || []).findIndex(row => 
-        (userId && row.id === userId) || 
-        (email && row.email && row.email.toLowerCase() === email.toLowerCase()) ||
-        (profile?.full_name && row.full_name && row.full_name.toLowerCase() === profile.full_name.toLowerCase())
+      // Use ranks calculated by the database leaderboard RPC.
+      const currentLeaderboardRow = (leaderboard || []).find(
+        row => userId && row.id === userId
       );
-      const realRank = rank >= 0 ? (rank + 1) : 1;
 
-      // Real college rank
-      const userCollege = (profile?.college || profile?.department || '').toLowerCase();
-      const collegePeers = (leaderboard || []).filter(s => {
-        const sc = (s.college || s.department || '').toLowerCase();
-        return sc && userCollege && (sc.includes(userCollege) || userCollege.includes(sc));
-      });
-      const collegeIdx = collegePeers.findIndex(s => s.id === userId || (email && s.email && s.email.toLowerCase() === email.toLowerCase()));
-      const realCollegeRank = collegeIdx >= 0 ? (collegeIdx + 1) : 1;
+      // Never display a fabricated first-place rank when the user is missing.
+      const globalRank = Number(currentLeaderboardRow?.global_rank);
+      const collegeRank = Number(currentLeaderboardRow?.college_rank);
 
-      // Real state rank
-      const userState = (profile?.state || 'Uttarakhand').toLowerCase();
-      const statePeers = (leaderboard || []).filter(s => (s.state || 'Uttarakhand').toLowerCase() === userState);
-      const stateIdx = statePeers.findIndex(s => s.id === userId || (email && s.email && s.email.toLowerCase() === email.toLowerCase()));
-      const realStateRank = stateIdx >= 0 ? (stateIdx + 1) : 1;
+      const realRank = globalRank > 0 ? globalRank : '—';
+      const realCollegeRank = collegeRank > 0 ? collegeRank : '—';
 
-      // Real India rank
-      const userCountry = (profile?.country || 'India').toLowerCase();
-      const indiaPeers = (leaderboard || []).filter(s => (s.country || 'India').toLowerCase() === userCountry);
-      const indiaIdx = indiaPeers.findIndex(s => s.id === userId || (email && s.email && s.email.toLowerCase() === email.toLowerCase()));
-      const realIndiaRank = indiaIdx >= 0 ? (indiaIdx + 1) : 1;
+      // Calculate regional ranks only when the user's leaderboard row exists.
+      const userState = String(profile?.state || '').trim().toLowerCase();
+      const statePeers = userState
+        ? (leaderboard || []).filter(
+            s => String(s.state || '').trim().toLowerCase() === userState
+          )
+        : [];
+      const stateIdx = currentLeaderboardRow
+        ? statePeers.findIndex(s => s.id === userId)
+        : -1;
+      const realStateRank = stateIdx >= 0 ? stateIdx + 1 : '—';
+
+      const userCountry = String(profile?.country || '').trim().toLowerCase();
+      const indiaPeers = userCountry
+        ? (leaderboard || []).filter(
+            s => String(s.country || '').trim().toLowerCase() === userCountry
+          )
+        : [];
+      const indiaIdx = currentLeaderboardRow
+        ? indiaPeers.findIndex(s => s.id === userId)
+        : -1;
+      const realIndiaRank = indiaIdx >= 0 ? indiaIdx + 1 : '—';
 
       const elDuelRank = document.getElementById('duel-rank');
       if (elDuelRank) elDuelRank.textContent = '#' + realRank;

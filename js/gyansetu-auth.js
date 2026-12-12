@@ -3,8 +3,8 @@
  * 
  * Provides production-grade auth handling with:
  * - Supabase Authentication (signInWithPassword, signUp, getSession, signOut)
- * - Automatic Email Confirmation Bypass / Auto-healing
- * - Seamless fallback for Supabase rate-limits (over_email_send_rate_limit)
+ * - Email-confirmation-aware Supabase authentication
+ * - Explicit handling of Supabase authentication errors
  * - Persistent local cache + automatic Supabase profiles & ledger sync
  * - Diagnostic health checks for Supabase connectivity
  */
@@ -61,7 +61,7 @@
      */
     async checkConnection() {
       var sb = getSupabaseClient();
-      var url = (typeof SUPABASE_URL !== 'undefined') ? SUPABASE_URL : 'https://bpfjlpjwspzlcsowespc.supabase.co';
+      var url = (typeof SUPABASE_URL !== 'undefined') ? SUPABASE_URL : 'https://gqscoexipgfkdnscivwh.supabase.co';
       if (!sb) return { connected: false, message: 'Supabase JS SDK not loaded.' };
 
       try {
@@ -98,7 +98,7 @@
        * LocalStorage is used for display caching, never as authentication.
        */
       async getCurrentUser() {
-        var sb = getSupabaseClient();
+        var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
 
         if (!sb || !sb.auth) return null;
 
@@ -162,7 +162,7 @@
         return { success: false, error: 'Invalid profile update.' };
       }
 
-      var allowed = ['full_name', 'department', 'year', 'country', 'state', 'city', 'college', 'skills', 'bio', 'availability', 'study_track'];
+var allowed = ['full_name', 'department', 'year', 'country', 'state', 'city', 'college', 'bio', 'availability', 'study_track'];
       var clean = {};
       allowed.forEach(function (key) {
         if (updates[key] != null) clean[key] = String(updates[key]).trim();
@@ -336,7 +336,7 @@
         };
       }
 
-      var sb = getSupabaseClient();
+      var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
 
       if (!sb || !sb.auth) {
         return {
@@ -420,7 +420,7 @@
           };
         }
 
-        var sb = getSupabaseClient();
+        var sb = await (window.supabaseReady || Promise.resolve(getSupabaseClient()));
 
         if (!sb || !sb.auth) {
           return {
@@ -514,8 +514,8 @@
             department: p.department || 'Computer Science',
             role: p.role || 'learner',
             study_track: window.GyanSetuCurriculum ? window.GyanSetuCurriculum.normalizeTrack(p.study_track) : (p.study_track || 'btech-cse'),
-            credits: Number(p.credits) || 100,
-            xp: Number(p.xp) || 50,
+            credits: p.credits != null && Number.isFinite(Number(p.credits)) ? Number(p.credits) : 0,
+            xp: p.xp != null && Number.isFinite(Number(p.xp)) ? Number(p.xp) : 0,
             rr: p.rr != null && Number.isFinite(Number(p.rr)) ? Number(p.rr) : 1000,
             streak: Number(p.streak) || 1,
             activity_count: Number(p.activity_count) || 0,
@@ -547,7 +547,7 @@
       // 1. Fetch from Supabase profiles table
       if (sb) {
         try {
-          var { data, error } = await sb.from('profiles').select('*');
+          var { data, error } = await sb.from('public_profiles').select('*');
           if (!error && Array.isArray(data)) {
             data.forEach(mergeUser);
           }
@@ -586,10 +586,7 @@
             email: uEmail,
             full_name: uName,
             department: activeUser.user_metadata?.department || 'Computer Science',
-            role: activeUser.user_metadata?.role || 'learner',
-            credits: 100,
-            xp: 50,
-            rr: 1000
+            role: activeUser.user_metadata?.role || 'learner'
           });
         }
       } catch (e) {}
